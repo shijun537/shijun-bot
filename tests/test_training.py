@@ -68,6 +68,10 @@ def main():
         assert r["games"] == 2 and 1 <= r["mean_rank"] <= 4
         print("ランダム相手の対局: OK")
 
+        evaluate.main(["--candidate", str(out / "best.pt"), "--opponent", "rule", "--games", "1"])
+        evaluate.main(["--candidate", str(out / "best.pt"), "--opponent", str(out / "last.pt"), "--games", "1"])
+        print("ルールの相手・旧版のモデル相手の対局: OK")
+
         if with_pxr:
             evaluate.main(["--candidate", str(out / "best.pt"), "--opponent", "pxr", "--games", "1"])
             print("pxr 相手の対局: OK")

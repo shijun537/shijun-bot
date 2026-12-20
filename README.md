@@ -146,7 +146,7 @@ python tools/download_archives.py --days 1                  # 1日ぶんの牌�
 python tools/build_dataset.py --check 20                    # 4人打ちだけを学習に使える形にする
 ```
 
-学習（牌譜の手をまねる教師あり学習）と、pxr との打ち比べの仕組みは `training/` にあります。GPU での動かし方も [docs/TRAINING.md](docs/TRAINING.md) にあります。
+自前の AI の学習（牌譜の手をまねる教師あり学習）と、打ち比べ（簡単なルールのボット・旧版の自分・pxr）の仕組みは `training/` にあります。pxr-mahjong なしで Windows のまま動きます。GPU での動かし方は [docs/TRAINING.md](docs/TRAINING.md) を見てください。
 `.github/workflows/data.yml` が毎日、成績と学習用の牌譜を Actions の Artifacts に作ります。
 
 ## オプション

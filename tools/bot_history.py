@@ -3,6 +3,7 @@
   python tools/bot_history.py --bot-id 1234
   python tools/bot_history.py --bot-id 1234 --logs 50      直近50局の牌譜も取り、打ち方を集計する
   python tools/bot_history.py --bot-id 1234 --since 2026-12-20   この日以降の対局だけを集計する
+  python tools/bot_history.py --bot-id 1234 --versions docs/model_versions.csv   モデルの版ごとに分けて集計する
 
 ボットID は RiichiLab の My Bots からボットのページを開いたときの URL の数字です。
 
@@ -85,6 +86,40 @@ def summary_lines(rows):
     return lines
 
 
+def load_versions(path):
+    """版の記録（CSV: since,label,note）を、切り替えた時刻の古い順に返す。"""
+    with open(path, encoding="utf-8") as f:
+        rows = [r for r in csv.DictReader(f) if (r.get("since") or "").strip() and not r["since"].startswith("#")]
+    return sorted(((r["since"].strip(), r["label"].strip()) for r in rows), key=lambda v: v[0])
+
+
+def version_of(played_at, versions):
+    label = "（記録より前）"
+    for since, name in versions:
+        if played_at >= since:
+            label = name
+    return label
+
+
+def version_lines(rows, versions):
+    groups = {}
+    for g in rows:
+        if g.get("game_type") == "ranked":
+            groups.setdefault(version_of(g["played_at"], versions), []).append(g)
+    lines = []
+    for name, _ in [(n, 0) for _, n in versions] + [("（記録より前）", 0)]:
+        games = groups.pop(name, [])
+        if not games:
+            continue
+        n = len(games)
+        mean = sum(g["rank"] for g in games) / n
+        se = (sum((g["rank"] - mean) ** 2 for g in games) / max(n - 1, 1) / n) ** 0.5
+        fourth = sum(1 for g in games if g["rank"] == g["player_count"])
+        lines.append(f"{name}: {n} 試合・平均順位 {mean:.2f} ± {se:.2f}・4位率 {100 * fourth / n:.0f}%"
+                     f"・平均持ち点 {sum(g['score'] for g in games) / n:.0f}")
+    return lines
+
+
 def to_csv(rows):
     buf = io.StringIO()
     w = csv.DictWriter(buf, fieldnames=FIELDS, extrasaction="ignore")
@@ -117,6 +152,7 @@ def main(argv=None):
     ap.add_argument("--max-games", type=int, default=1000, help="取る対局の最大数（初期値 1000）")
     ap.add_argument("--since", help="この日付（YYYY-MM-DD）以降の対局だけを集計する")
     ap.add_argument("--logs", type=int, default=0, help="直近この数の牌譜も取って打ち方を集計する")
+    ap.add_argument("--versions", type=Path, help="モデルの版の記録（CSV: since,label,note）。版ごとに分けて集計する")
     ap.add_argument("--out", type=Path, help="保存先（初期値 data/history/<ボットID>）")
     args = ap.parse_args(argv)
 
@@ -130,6 +166,11 @@ def main(argv=None):
         rows = [g for g in rows if g["played_at"][:10] >= args.since]
     for line in summary_lines(rows):
         print(line)
+
+    if args.versions:
+        print("--- モデルの版ごと ---")
+        for line in version_lines(rows, load_versions(args.versions)):
+            print(line)
 
     if args.logs:
         stats, failed = collect_logs(rows, out, args.logs)

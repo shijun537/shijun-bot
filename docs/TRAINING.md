@@ -84,31 +84,71 @@ python -m training.train --data data/riichilab/games4p --out runs/try --preset s
 python -m training.evaluate --candidate runs/try/best.pt --opponent pxr --games 40
 ```
 
-### GPU での学習の手順
+### Windows で GPU を使って学習する（RTX 4060 など）
 
-1. NVIDIA の GPU がある Linux（WSL2 可）か、時間借りのクラウド GPU を用意する。
-2. このリポジトリを clone し、Python 3.12 の venv で `pip install torch`（CUDA 版）と `pip install -r requirements.txt` を入れる。
-3. 牌譜を取る: `python tools/download_archives.py --days 7` と `python tools/build_dataset.py --check 20`（7日ぶんで ZIP 約590MB）。
-4. 学習する:
+自前モデルの学習と評価は pxr-mahjong を使わないので、WSL2 なしで Windows のまま動きます。
+riichienv には Windows 用の配布物（wheel）があり、GitHub Actions の Windows でも試験を通しています（GPU は試せていません）。
+
+1. Python 3.12 を python.org から入れる（インストーラーで「Add python.exe to PATH」に印を付ける）。
+2. PowerShell で、このリポジトリのフォルダに移って仮想環境を作る:
 
    ```
-   python -m training.train --data data/riichilab/games4p --out runs/v1 --preset gpu --device cuda \
-       --steps 200000 --batch 1024 --workers 8 --eval-every 2000
+   py -3.12 -m venv .venv-train
+   .venv-train\Scripts\Activate.ps1
    ```
 
-   `runs/v1/log.jsonl` の `valid_acc`（確認用データの正解率）が伸びなくなったら止めどきです。止めても `--init runs/v1/last.pt` で続きから学べます。
-5. 打ち比べる: `python -m training.evaluate --candidate runs/v1/best.pt --opponent pxr --games 400 --device cuda`。
-   平均順位が 2.50 より小さければ pxr より強い見込みです。差が標準誤差の2倍より小さいうちは、まだ分かりません。
-6. 強ければ、別のボットとして RiichiLab に登録して、実戦で shijun-bot と比べます（bot.py への組み込みは別の作業）。
+   「スクリプトの実行が無効」と出たら、`Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` を一度実行します。
+3. GPU 用の PyTorch を入れる。[pytorch.org の Get Started](https://pytorch.org/get-started/locally/) で Windows・Pip・Python・CUDA を選ぶと出るコマンドを使います（`pip install torch` だけだと、Windows では CPU 版が入ります）。
+4. 残りを入れて、GPU が見えるか確かめる:
+
+   ```
+   pip install -r requirements-train.txt
+   python -c "import torch; print(torch.cuda.is_available(), torch.cuda.get_device_name(0))"
+   $env:PYTHONUTF8 = "1"
+   python tests/test_training.py
+   ```
+
+   `True` と GPU の名前が出て、最後に「すべて OK」と出れば準備完了です。
+5. 牌譜を取る（7日ぶんで ZIP 約590MB、変換後もほぼ同じ大きさ）:
+
+   ```
+   python tools/download_archives.py --days 7
+   python tools/build_dataset.py --check 20
+   ```
+
+6. 学習する。RTX 4060（8GB）なら gpu の大きさ・バッチ 1024 で収まる見込みです。メモリ不足と出たら `--batch 512` にします:
+
+   ```
+   python -m training.train --data data/riichilab/games4p --out runs/v1 --preset gpu --device cuda `
+       --steps 200000 --batch 1024 --workers 6 --eval-every 2000
+   ```
+
+   - 速さを決めるのは、牌譜から盤面を作る CPU の側です。`--workers` は CPU のコア数より少し少なめにします。
+   - `runs/v1/log.jsonl` の `valid_acc`（確認用データの正解率）が伸びなくなったら止めどきです。Ctrl+C で止めても、`--init runs/v1/last.pt` で続きから学べます。
+7. 強さを測る（次の節）。
+
+WSL2 の Ubuntu でも同じ手順で動きます（仮想環境は `python3 -m venv`、有効にするのは `source .venv-train/bin/activate`）。
+
+### pxr を使わずに伸びを測る
+
+| 物差し | コマンドの例 | 見方 |
+| --- | --- | --- |
+| 簡単なルールのボット | `python -m training.evaluate --candidate runs/v1/best.pt --opponent rule --games 200` | まず平均順位 2.5 より小さくなること |
+| ひとつ前の自分 | `python -m training.evaluate --candidate runs/v2/best.pt --opponent runs/v1/best.pt --games 400` | 2.5 より小さければ新しい版が強い |
+| ランク戦の成績 | `python tools/bot_history.py --bot-id 918 --versions docs/model_versions.csv` | 版ごとの平均順位と4位率 |
+
+- `--opponent tsumogiri` は、ツモ切りだけをする一番弱い基準です。
+- 平均順位の差が標準誤差（± の数字）の2倍より小さいうちは、強くなったとは言えません。数百局が目安です。
+- ランク戦で使うモデルを切り替えたら、`docs/model_versions.csv` に切り替えた時刻と名前を1行足します。毎日の data ワークフローが版ごとに分けて集計します。
+- pxr を物差しにしたいときは、今まで通り `--opponent pxr` も使えます（pxr-mahjong が入った環境で）。
 
 ### pxr の重みから続きを学ばない理由
 
 pxr-mahjong の学習用コードと学習用の入力の作り方は公開されていません。pxr のモデルは、局の最初からのイベントを順に読む独自の入力（Rust の部品で作る）を使うので、
-牌譜からその入力と正解の手を作る部分を一から書き起こす必要があり、今回は見送りました。
-自分のモデルは pxr の重みを使わないので、CC BY-NC 4.0 の非営利の条件は付きません（牌譜の CC BY 4.0 の出典表示は要ります）。
+牌譜からその入力と正解の手を作る部分を一から書き起こす必要があり、見送りました。
+自前のモデルは pxr の重みを使わないので、CC BY-NC 4.0 の非営利の条件は付きません（牌譜の CC BY 4.0 の出典表示は要ります）。
 
-## 次の段階（GPU が要るところ）
+## 次の段階
 
-- 学習: 上の「GPU での学習の手順」。自己対戦の強化学習は、教師あり学習で pxr に近づいてからの話です。
-- 評価: `training/evaluate.py` のほか、pxr-mahjong に付いている `yamawake-arena` でも pxr 同士を打ち比べられます。
-- 本番: 新しい重みは別のボットとして登録して、今の shijun-bot と成績を比べるのが安全です。
+- 学習: 自前モデルが本線です。教師あり学習で rule と旧版を確実に上回ったら、大きさ（preset）と牌譜の日数を増やします。自己対戦の強化学習はその後です。
+- 本番: ランク戦のボットは、Shijun さんが決めるまで pxr のままです。自前モデルに切り替えるときは bot.py の組み込みが要ります（別の作業）。

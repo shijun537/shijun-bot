@@ -1,0 +1,4 @@
+# 自前モデルの学習・評価・牌譜の道具に要るもの（pxr-mahjong は要りません）。
+# PyTorch は別に入れます（GPU なら pytorch.org の Get Started に出るコマンドで CUDA 版を）。docs/TRAINING.md 参照
+riichienv>=0.4.8,<0.5
+numpy

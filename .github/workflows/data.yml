@@ -40,7 +40,7 @@ jobs:
       - name: 成績の集計
         run: |
           set -o pipefail
-          python tools/bot_history.py --bot-id "$BOT_ID" --logs 50 --out out/history | tee stats.txt
+          python tools/bot_history.py --bot-id "$BOT_ID" --logs 50 --versions docs/model_versions.csv --out out/history | tee stats.txt
           { echo '## shijun-bot の成績'; echo '```'; cat stats.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
