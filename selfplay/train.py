@@ -1,0 +1,323 @@
+"""自己対戦（PPO）で、牌譜をまねて学んだモデルをさらに鍛える。説明は docs/SELFPLAY.md。
+
+  # CPU で仕組みが最後まで通るかを見る（数分。強さは測れません）
+  python -m selfplay.train --config selfplay/configs/tiny_cpu.json --init runs/try/best.pt --out runs/sp-try
+
+  # RTX 4060 で本格的に（Ctrl+C で止めても --resume で続きから）
+  python -m selfplay.train --config selfplay/configs/rtx4060.json --init runs/v1/best.pt --out runs/sp1
+  python -m selfplay.train --config selfplay/configs/rtx4060.json --init runs/v1/best.pt --out runs/sp1 --resume
+
+  # 設定の一部だけ変える
+  python -m selfplay.train ... --set kl_coef=0.5 --set ruleset=holojan
+
+出力（--out の中）:
+  checkpoints/it_00010.pt …  保存した版すべて（training.evaluate や ModelAgent でそのまま読めます）
+  best.pt / best.json         外の相手との評価がいちばん良い版（最初は牌譜モデルそのもの）
+  last.pt / state.json        続きから学ぶための最新の状態
+  log.jsonl                   1回ごとの記録（学習・偏り・評価）
+"""
+
+import argparse
+import json
+import random
+import shutil
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+import torch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from selfplay import guard as guard_mod  # noqa: E402
+from selfplay.env import check_ruleset, run_games  # noqa: E402
+from selfplay.learner import VALUE_PRESETS, LearnerPlayer, ValueNet  # noqa: E402
+from selfplay.players import (ModelPlayer, PolicyAdapter, make_fixed_player, rule_player,  # noqa: E402
+                              tsumogiri_player)
+from selfplay.ppo import drift_report, ppo_update  # noqa: E402
+
+DEFAULTS = {
+    "policy_module": "training.model",  # モデルの種類（selfplay/players.py の PolicyAdapter）
+    "ruleset": "tenhou",                # tenhou（ランク戦）/ holojan
+    "require_kiriage": False,           # holojan のとき、切り上げ満貫の riichienv が無ければ止める
+    "device": "cpu",
+    "seed": 0,
+    "iterations": 3,                    # 「対局を集める → 学ぶ」を何回くり返すか
+    "games_per_iter": 4,                # 1回に打つ半荘の数
+    "parallel_games": 4,                # 同時に進める卓の数（GPU ではまとめて判断するので多いほど速い）
+    # 卓の相手の混ぜ方（各席を独立にこの割合で選ぶ。self の席が1つも無ければ1つを self にする）
+    "opponent_mix": {"self": 0.5, "snapshot": 0.2, "imitation": 0.2, "rule": 0.1},
+    "opponent_greedy": False,           # 学習中の相手（過去の自分・牌譜モデル）を確率で打たせる（False）か、最善手だけか
+    "snapshot_window": 20,              # 過去の自分として使う、最近の保存版の数
+    # 報酬
+    "rank_reward": [1.0, 0.3333, -0.3333, -1.0],  # 1位〜4位。平均順位を下げるのと同じ向き
+    "point_reward_scale": 0.0,          # 持ち点の増減 × この値を、その場で報酬に足す（0 で使わない）
+    # PPO
+    "lr": 3e-5,
+    "value_lr": 3e-4,
+    "value_preset": "small",
+    "value_warmup_iters": 2,            # 最初の何回かは価値のネットだけを学ぶ（手の選び方は変えない）
+    "ppo_epochs": 3,
+    "minibatch": 512,
+    "clip": 0.2,
+    "vf_coef": 0.5,
+    "ent_coef": 0.01,
+    "gae_lambda": 0.95,
+    # 牌譜モデルへの引き寄せ（KL）
+    "kl_coef": 0.2,
+    "kl_target": None,                  # 数値を入れると、KL がその前後に収まるよう kl_coef を自動で上げ下げ
+    "kl_coef_min": 0.01,
+    "kl_coef_max": 5.0,
+    "kl_warn": 0.5,                     # KL がこれを超えたら注意を出す
+    # 保存と評価
+    "save_every": 1,
+    "eval_every": 1,                    # 保存の何回に1回、外の相手と評価するか（保存の回数で数える）
+    "eval_deals": 2,                    # 評価の配牌の数（1配牌 = 席を回して4局）
+    "eval_opponents": ["rule", "imitation"],  # rule / tsumogiri / imitation / 旧版の .pt のパス
+    "eval_parallel": 16,
+    "eval_seed": 900000,
+    "eval_z": 2.0,                      # 牌譜モデルより「誤差の何倍」悪ければ悪いとみなすか
+    "rollback_after": 2,                # 悪い評価が何回続いたら、いちばん良い版に戻すか
+    "rollback_kl_boost": 2.0,           # 戻したときに kl_coef を何倍にするか
+    "check_legal": True,                # 選んだ手がすべて合法手かを毎回確かめる
+}
+
+
+def load_config(path, sets):
+    cfg = dict(DEFAULTS)
+    if path:
+        cfg.update({k: v for k, v in json.loads(Path(path).read_text(encoding="utf-8")).items()
+                    if not k.startswith("_")})
+    for s in sets or []:
+        k, _, v = s.partition("=")
+        if k not in DEFAULTS:
+            sys.exit(f"--set の {k} は設定にありません")
+        try:
+            cfg[k] = json.loads(v)
+        except json.JSONDecodeError:
+            cfg[k] = v
+    return cfg
+
+
+def seat_kinds(rng, mix):
+    names = [k for k, w in mix.items() if w > 0]
+    kinds = [rng.choices(names, [mix[k] for k in names])[0] for _ in range(4)]
+    if "self" not in kinds:
+        kinds[rng.randrange(4)] = "self"
+    return kinds
+
+
+class SnapshotPool:
+    """過去の自分。保存した版から選び、読み込んだものは少しだけ手元に置いておく。"""
+
+    def __init__(self, adapter, device, greedy, window, keep=4):
+        self.adapter, self.device, self.greedy, self.window, self.keep = adapter, device, greedy, window, keep
+        self.paths, self.cache = [], {}
+
+    def add(self, path):
+        self.paths.append(str(path))
+
+    def pick(self, rng, exclude=()):
+        cands = [p for p in self.paths[-self.window:] if p not in exclude]
+        if not cands:
+            return None
+        p = rng.choice(cands)
+        if p not in self.cache:
+            if len(self.cache) >= self.keep:
+                self.cache.pop(next(iter(self.cache)))
+            model, _ = self.adapter.load(p, self.device)
+            self.cache[p] = ModelPlayer(f"snapshot:{Path(p).name}", model, self.adapter, self.device, self.greedy)
+        return self.cache[p]
+
+
+def save_ckpt(adapter, path, policy, value, iteration, cfg, extra=None):
+    meta = {"value": value.state_dict(), "value_config": value.config,
+            "selfplay": {"iteration": iteration, "init": cfg["init"], "ruleset": cfg["ruleset"],
+                         "policy_module": cfg["policy_module"]}}
+    meta.update(extra or {})
+    adapter.save(path, policy, iteration, meta)
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--config", type=Path, help="selfplay/configs/*.json")
+    ap.add_argument("--init", type=Path, required=True, help="出発点にする牌譜モデル（training.train の best.pt）")
+    ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--resume", action="store_true", help="--out の last.pt と state.json から続ける")
+    ap.add_argument("--set", action="append", metavar="KEY=VALUE", help="設定を1つ上書き（何度でも）")
+    args = ap.parse_args(argv)
+
+    cfg = load_config(args.config, args.set)
+    cfg["init"] = str(args.init)
+    dev = cfg["device"]
+    if dev.startswith("cuda") and not torch.cuda.is_available():
+        sys.exit("GPU が見えません。GPU 用の PyTorch を入れたか確かめるか、--set device=\"cpu\" にしてください。")
+    rule_desc = check_ruleset(cfg["ruleset"], cfg["require_kiriage"])
+    rng = random.Random(cfg["seed"])
+    torch.manual_seed(cfg["seed"])
+    np.random.seed(cfg["seed"])
+
+    adapter = PolicyAdapter(cfg["policy_module"])
+    imitation, _ = adapter.load(args.init, dev)
+    for p in imitation.parameters():
+        p.requires_grad_(False)
+    imitation.eval()
+    policy, _ = adapter.load(args.init, dev)
+    value = None
+
+    out = args.out
+    (out / "checkpoints").mkdir(parents=True, exist_ok=True)
+    state_path = out / "state.json"
+    state = {}
+    if args.resume:
+        if not state_path.exists():
+            sys.exit(f"{state_path} がありません。--resume なしで始めてください。")
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+        ck = torch.load(out / "last.pt", map_location=dev, weights_only=False)
+        policy, _ = adapter.load(out / "last.pt", dev)
+        value = ValueNet(**ck["value_config"]).to(dev)
+        value.load_state_dict(ck["value"])
+    else:
+        from selfplay.env import make_env   # 入力の形を知るために1場面だけ作る
+        env0 = make_env(0, cfg["ruleset"])
+        obs = env0.reset()
+        while not obs:
+            obs = env0.step({})
+        x0, _ = adapter.features(next(iter(obs.values())))
+        value = ValueNet(x0.shape[0], x0.shape[1], **VALUE_PRESETS[cfg["value_preset"]]).to(dev)
+
+    opt = torch.optim.Adam([{"params": policy.parameters(), "lr": cfg["lr"]},
+                            {"params": value.parameters(), "lr": cfg["value_lr"]}])
+    if args.resume and "optimizer" in ck:
+        opt.load_state_dict(ck["optimizer"])
+    kl_coef = state.get("kl_coef", cfg["kl_coef"])
+    start_iter = state.get("iteration", 0)
+    saves = state.get("saves", 0)
+
+    learner = LearnerPlayer(policy, value, adapter, dev, cfg["rank_reward"], cfg["point_reward_scale"])
+    learner.kind_of_index.update({int(k): v for k, v in state.get("kind_of_index", {}).items()})
+    imit_greedy = ModelPlayer("imitation", imitation, adapter, dev, greedy=True)
+    imit_sampler = ModelPlayer("imitation", imitation, adapter, dev, greedy=cfg["opponent_greedy"])
+    rule_p, tsumo_p = rule_player(), tsumogiri_player()
+    snapshots = SnapshotPool(adapter, dev, cfg["opponent_greedy"], cfg["snapshot_window"])
+    for p in state.get("snapshots", []):
+        snapshots.add(p)
+    guard = guard_mod.Guard(cfg["eval_z"], cfg["rollback_after"], state.get("guard"))
+    fixed = {spec: make_fixed_player(spec, adapter, dev, imit_greedy) for spec in cfg["eval_opponents"]}
+
+    log = (out / "log.jsonl").open("a", encoding="utf-8")
+
+    def write(rec):
+        log.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        log.flush()
+
+    def run_eval(cand_player):
+        return guard_mod.evaluate(cand_player, fixed, cfg["eval_deals"], cfg["eval_seed"], cfg["eval_parallel"],
+                                  cfg["ruleset"], run_games, cfg["check_legal"])
+
+    print(f"ルール: {rule_desc}。出発点: {args.init}。"
+          f"モデル {sum(p.numel() for p in policy.parameters()):,} パラメータ、価値のネット "
+          f"{sum(p.numel() for p in value.parameters()):,} パラメータ")
+    if guard.baseline is None:
+        t0 = time.time()
+        per, comb = run_eval(imit_greedy)
+        guard.set_baseline(args.init, per, comb)
+        shutil.copyfile(args.init, out / "best.pt")   # 最初の「いちばん良い版」は牌譜モデルそのもの
+        write({"type": "baseline", "per_opponent": per, "combined": comb, "seconds": round(time.time() - t0, 1)})
+        print("出発点（牌譜モデル）の評価: " + ", ".join(f"{k} {v['mean_rank']:.2f}±{v['se']:.2f}"
+                                                  for k, v in per.items()))
+
+    def save_state(iteration):
+        save_ckpt(adapter, out / "last.pt", policy, value, iteration, cfg, {"optimizer": opt.state_dict()})
+        st = {"iteration": iteration, "saves": saves, "kl_coef": kl_coef, "snapshots": snapshots.paths,
+              "guard": guard.state(), "kind_of_index": learner.kind_of_index, "config": cfg}
+        state_path.write_text(json.dumps(st, ensure_ascii=False, indent=1), encoding="utf-8")
+        (out / "best.json").write_text(json.dumps(guard.best, ensure_ascii=False, indent=1), encoding="utf-8")
+
+    for it in range(start_iter + 1, cfg["iterations"] + 1):
+        t0 = time.time()
+        learner.reset()
+        specs, self_seats = [], []
+        for g in range(cfg["games_per_iter"]):
+            kinds = seat_kinds(rng, cfg["opponent_mix"])
+            snap = snapshots.pick(rng, exclude=set(guard.flagged)) if "snapshot" in kinds else None
+            table = {"self": learner, "imitation": imit_sampler, "rule": rule_p, "tsumogiri": tsumo_p,
+                     "snapshot": snap or imit_sampler}
+            specs.append((rng.randrange(1, 2**31 - 1), [table[k] for k in kinds]))
+            self_seats.append([s for s, k in enumerate(kinds) if k == "self"])
+        train_ranks = []
+
+        def on_end(gid, ranks, scores):
+            learner.on_end(gid, ranks, scores, self_seats[gid])
+            train_ranks.extend(ranks[s] for s in self_seats[gid])
+
+        run_games(specs, cfg["parallel_games"], cfg["ruleset"], on_points=learner.on_points, on_end=on_end,
+                  check_legal=cfg["check_legal"])
+        t_play = time.time() - t0
+        batch = learner.build_batch(cfg["gae_lambda"])
+        train_policy = it > cfg["value_warmup_iters"]
+        upd = ppo_update(policy, value, imitation, opt, batch, cfg, kl_coef, dev, train_policy) if batch else {}
+        drift = drift_report(policy, imitation, batch, learner.kind_of_index, dev) if batch else {}
+
+        warn = []
+        if drift and cfg["kl_target"]:
+            if drift["kl_imitation"] > 1.5 * cfg["kl_target"]:
+                kl_coef = min(kl_coef * 1.5, cfg["kl_coef_max"])
+            elif drift["kl_imitation"] < cfg["kl_target"] / 1.5:
+                kl_coef = max(kl_coef / 1.5, cfg["kl_coef_min"])
+        if drift and drift["kl_imitation"] > cfg["kl_warn"]:
+            warn.append(f"牌譜モデルから大きく離れています（KL {drift['kl_imitation']:.3f}）")
+        fallbacks = learner.fallbacks + imit_sampler.fallbacks + imit_greedy.fallbacks
+        rec = {"type": "iteration", "iteration": it, "games": len(specs), "decisions": len(batch["action"]) if batch else 0,
+               "train_policy": train_policy, "kl_coef": kl_coef, "self_mean_rank_in_pool":
+               (sum(train_ranks) / len(train_ranks)) if train_ranks else None, "fallbacks": fallbacks,
+               "seconds_play": round(t_play, 1), "seconds_total": round(time.time() - t0, 1),
+               "games_per_hour": round(len(specs) / max(t_play, 1e-9) * 3600), **upd, **drift, "warnings": warn}
+        write(rec)
+        print(f"[{it}/{cfg['iterations']}] {len(specs)} 半荘・判断 {rec['decisions']}、"
+              f"{'手の選び方も学習' if train_policy else '価値のネットだけ学習'}、"
+              f"KL {drift.get('kl_imitation', float('nan')):.4f}・一致 {drift.get('agreement', float('nan')):.2%}、"
+              f"{rec['seconds_total']} 秒" + "".join(f"\n  注意: {w}" for w in warn))
+
+        if it % cfg["save_every"] == 0 or it == cfg["iterations"]:
+            path = out / "checkpoints" / f"it_{it:05d}.pt"
+            save_ckpt(adapter, path, policy, value, it, cfg)
+            snapshots.add(path)
+            saves += 1
+            if saves % cfg["eval_every"] == 0 or it == cfg["iterations"]:
+                t1 = time.time()
+                cand = ModelPlayer("candidate", policy, adapter, dev, greedy=True)
+                per, comb = run_eval(cand)
+                res = guard.observe(it, path, per, comb)
+                res["fallbacks"] = cand.fallbacks
+                if res["new_best"]:
+                    shutil.copyfile(path, out / "best.pt")
+                msg = {"better": "牌譜モデルより良い", "same": "牌譜モデルと同じくらい", "warn": "牌譜モデルより少し悪い（誤差の範囲）",
+                       "bad": "牌譜モデルよりはっきり悪い"}[res["status"]]
+                print(f"  評価 {path.name}: " + ", ".join(f"{k} {v['mean_rank']:.2f}±{v['se']:.2f}" for k, v in per.items())
+                      + f" → {msg}" + ("、いちばん良い版を更新" if res["new_best"] else ""))
+                if res["rollback"]:
+                    best = guard.best
+                    if best.get("is_imitation"):
+                        policy.load_state_dict(imitation.state_dict())
+                    else:
+                        best_model, ck = adapter.load(best["path"], dev)
+                        policy.load_state_dict(best_model.state_dict())
+                        value.load_state_dict(ck["value"])
+                    opt = torch.optim.Adam([{"params": policy.parameters(), "lr": cfg["lr"]},
+                                            {"params": value.parameters(), "lr": cfg["value_lr"]}])
+                    kl_coef = min(kl_coef * cfg["rollback_kl_boost"], cfg["kl_coef_max"])
+                    res["rolled_back_to"] = best["path"]
+                    print(f"  注意: 悪い評価が続いたので {best['path']} に戻し、引き寄せを {kl_coef:.3g} に強めました")
+                res["seconds"] = round(time.time() - t1, 1)
+                write({"type": "eval", **res})
+        save_state(it)
+
+    print(f"終わりました。いちばん良い版: {guard.best['path']}（平均順位 {guard.best['combined']['mean_rank']:.2f}）")
+    log.close()
+    return guard
+
+
+if __name__ == "__main__":
+    main()

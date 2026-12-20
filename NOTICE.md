@@ -45,3 +45,16 @@ bot.py、pxr_agent.py、training/、tests/、tools/、docs/、.github/ は shiju
 training/ のコードはこのリポジトリで書いたもので、Mortal（AGPL-3.0）や pxr-mahjong のコードは写していません。
 pxr-mahjong の重みも使いません（形が違うため読み込めません）。評価で pxr と打ち比べるときだけ、pxr を相手として動かします。
 RiichiLab の牌譜（CC BY 4.0）で学習したモデルを公開するときは、学習に RiichiLab (riichi.dev) の牌譜を使ったことを書いておいてください。
+
+## tileeff/（牌効率の計算）
+
+tileeff/ と tests/test_tileeff.py は shijun-bot のために書いたコードで、他のプロジェクトのコードは含みません。
+使うのは numpy（BSD-3-Clause）だけです。考え方は次の公開資料を参考にしました（コードは写していません）。
+
+- Cryolite「結局のところ，麻雀における向聴数とは数学的かつ構成的にどう定義されるのか？」（Qiita, 2025）: 向聴数を「置換数 − 1」とする定義
+- つるくも「ネット上の向聴数計算アルゴリズムの知見に勝手に補足する」（Zenn, 2024）: 和了形までの距離で測る方式（tomohxx 氏の考え方）の解説
+- X. Yan, Y. Li, S. Li, arXiv:2108.06832 (2021): 見えている牌を考える向聴数
+- N. Mizukami, Y. Tsuruoka, IEEE CIG 2015 / M. Kurita, K. Hoki, IEEE ToG 13(1), 2021: 一人麻雀でのテンパイ・和了の見積もり
+
+tomohxx/necessary-and-unnecessary-tiles（GPL-3.0）のコードは使っていません。
+テストでは、入っていれば riichienv（Apache-2.0）の向聴数と突き合わせますが、tileeff 自体は riichienv を使いません。

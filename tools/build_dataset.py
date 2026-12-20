@@ -99,13 +99,8 @@ def extract(zip_path, out_dir):
     return date, counts
 
 
-def iter_decisions(path, seats=range(4)):
-    """1局の牌譜から、判断の場面を (席, Observation, Action) で順に返す。
-
-    Observation は bot.py がサーバーから受け取るものと同じ RiichiEnv の形なので、
-    pxr-mahjong への入力や、教師あり学習の (入力, 正解の手) の組にそのまま使えます。
-    天鳳ルール（rule="tenhou"）で再生します。
-    """
+def _kyokus(path):
+    """1局の牌譜を RiichiEnv（天鳳ルール）で読み、局（Kyoku）の list を返す。"""
     from riichienv import MjaiReplay
 
     data = Path(path).read_bytes()
@@ -115,13 +110,42 @@ def iter_decisions(path, seats=range(4)):
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(data)
-        replay = MjaiReplay.from_jsonl(tmp, rule="tenhou")
-        for kyoku in replay.take_kyokus():
-            for seat in seats:
-                for obs, act in kyoku.steps(seat):
-                    yield seat, obs, act
+        return list(MjaiReplay.from_jsonl(tmp, rule="tenhou").take_kyokus())
     finally:
         os.unlink(tmp)
+
+
+def final_ranks(kyokus):
+    """半荘の最終順位（席ごとに 0=1位 〜 3=4位）。同点は席の若い方を上にする（天鳳と同じ）。"""
+    last = kyokus[-1]
+    scores = list(last.game_end_scores or last.end_scores)
+    order = sorted(range(4), key=lambda s: (-scores[s], s))
+    ranks = [0] * 4
+    for r, s in enumerate(order):
+        ranks[s] = r
+    return ranks
+
+
+def iter_decisions(path, seats=range(4), with_labels=False):
+    """1局の牌譜から、判断の場面を (席, Observation, Action) で順に返す。
+
+    Observation は bot.py がサーバーから受け取るものと同じ RiichiEnv の形なので、
+    pxr-mahjong への入力や、教師あり学習の (入力, 正解の手) の組にそのまま使えます。
+    天鳳ルール（rule="tenhou"）で再生します。
+
+    with_labels=True のときは (席, Observation, Action, 最終順位, その局の収支) を返します。
+    最終順位は 0=1位 〜 3=4位、収支はその席の局の終わりの持ち点 − 局の始まりの持ち点（点）。
+    """
+    kyokus = _kyokus(path)
+    ranks = final_ranks(kyokus) if with_labels and kyokus else None
+    for kyoku in kyokus:
+        start, end = list(kyoku.scores), list(kyoku.end_scores)
+        for seat in seats:
+            for obs, act in kyoku.steps(seat):
+                if with_labels:
+                    yield seat, obs, act, ranks[seat], end[seat] - start[seat]
+                else:
+                    yield seat, obs, act
 
 
 def check_games(paths):
