@@ -9,6 +9,10 @@
 
 出力: runs/<名前>/last.pt（最新）、best.pt（確認用データの正解率がいちばん高いもの）、log.jsonl
 --init に .pt を渡すと、その重みから続きを学びます（このリポジトリで作ったチェックポイントだけ）。
+
+--aux を付けると、打つ手に加えて「その席の最終順位」と「その局の収支」も一緒に予測させます
+（補助の予測目標。囲碁の KataGo で学習を速めた工夫）。予測は学習を助けるためだけで、打ち方には使いません。
+足す前と後を比べるときは、--aux 以外の設定（--seed・--steps・データ）をそろえます。
 """
 
 import argparse
@@ -25,23 +29,46 @@ from torch.utils.data import DataLoader
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from training.data import DecisionStream, collate, split_files  # noqa: E402
-from training.model import PRESETS, PolicyNet, load, save  # noqa: E402
+from training.model import AUX_LOSSES, DELTA_SCALE, PRESETS, PolicyNet, hl_gauss_target, load, save  # noqa: E402
+
+
+def losses(model, x, m, y, rank, delta, rank_weight, delta_weight):
+    """(合計の損失, 手の損失, 手のロジット, 順位のロジット か None, 収支の予測 か None)。"""
+    if model.aux_head is None:
+        logits = model(x, m)
+        pol = F.cross_entropy(logits.float(), y)
+        return pol, pol, logits, None, None
+    logits, rank_logits, delta_out = model(x, m, with_aux=True)
+    pol = F.cross_entropy(logits.float(), y)
+    r = F.cross_entropy(rank_logits.float(), rank)
+    target = delta / DELTA_SCALE
+    if model.aux_loss == "hlgauss":
+        d = -(hl_gauss_target(target) * F.log_softmax(delta_out.float(), -1)).sum(-1).mean()
+    else:
+        d = F.smooth_l1_loss(delta_out.float(), target)
+    return pol + rank_weight * r + delta_weight * d, pol, logits, rank_logits, model.delta_value(delta_out)
 
 
 @torch.no_grad()
 def evaluate(model, loader, device, max_batches):
     model.eval()
-    n = loss = correct = 0
-    for i, (x, m, y) in enumerate(loader):
+    n = loss = correct = rank_ok = delta_err = 0
+    for i, (x, m, y, rank, delta) in enumerate(loader):
         if i >= max_batches:
             break
-        x, m, y = x.to(device), m.to(device), y.to(device)
-        logits = model(x, m)
-        loss += F.cross_entropy(logits, y, reduction="sum").item()
+        x, m, y, rank, delta = x.to(device), m.to(device), y.to(device), rank.to(device), delta.to(device)
+        _, pol, logits, rank_logits, delta_pred = losses(model, x, m, y, rank, delta, 0.0, 0.0)
+        loss += pol.item() * len(y)
         correct += (logits.argmax(1) == y).sum().item()
+        if rank_logits is not None:
+            rank_ok += (rank_logits.argmax(1) == rank).sum().item()
+            delta_err += (delta_pred * DELTA_SCALE - delta).abs().sum().item()
         n += len(y)
     model.train()
-    return {"valid_loss": loss / max(n, 1), "valid_acc": correct / max(n, 1), "valid_n": n}
+    rec = {"valid_loss": loss / max(n, 1), "valid_acc": correct / max(n, 1), "valid_n": n}
+    if model.aux_head is not None:
+        rec.update({"valid_rank_acc": rank_ok / max(n, 1), "valid_delta_mae": delta_err / max(n, 1)})
+    return rec
 
 
 def main(argv=None):
@@ -61,6 +88,13 @@ def main(argv=None):
     ap.add_argument("--eval-batches", type=int, default=50)
     ap.add_argument("--valid-ratio", type=float, default=0.02)
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--aux", action="store_true",
+                    help="最終順位とその局の収支も一緒に予測させる（補助の予測目標）")
+    ap.add_argument("--aux-rank-weight", type=float, default=0.5, help="--aux の順位の損失の重み")
+    ap.add_argument("--aux-delta-weight", type=float, default=0.5, help="--aux の収支の損失の重み")
+    ap.add_argument("--aux-loss", choices=AUX_LOSSES, default="regression",
+                    help="--aux の収支の学び方。regression: 1つの値を当てる（初期値）、"
+                         "hlgauss: 目盛りごとの確率として当てる分類型（Stop Regressing, ICML 2024）")
     args = ap.parse_args(argv)
 
     torch.manual_seed(args.seed)
@@ -77,7 +111,12 @@ def main(argv=None):
         start = int(ck.get("step") or 0)
         print(f"{args.init} から続きを学びます（{start} 歩目から）")
     else:
-        model, start = PolicyNet(**PRESETS[args.preset]).to(args.device), 0
+        model, start = PolicyNet(**PRESETS[args.preset], aux=args.aux, aux_loss=args.aux_loss).to(args.device), 0
+    if args.aux:
+        try:
+            model.enable_aux(args.aux_loss)
+        except ValueError as e:
+            sys.exit(str(e))
     model.train()
     print(f"モデル {model.config}、{sum(p.numel() for p in model.parameters()):,} パラメータ")
 
@@ -95,18 +134,19 @@ def main(argv=None):
     log = (args.out / "log.jsonl").open("a")
     best, t0, seen, run_loss, run_acc = -1.0, time.time(), 0, 0.0, 0.0
     step = 0
-    for step, (x, m, y) in enumerate(train, 1):
+    for step, (x, m, y, rank, delta) in enumerate(train, 1):
         x, m, y = x.to(args.device), m.to(args.device), y.to(args.device)
+        rank, delta = rank.to(args.device), delta.to(args.device)
         with torch.autocast("cuda", dtype=torch.bfloat16, enabled=use_amp):
-            logits = model(x, m)
-        loss = F.cross_entropy(logits.float(), y)
+            loss, pol, logits, _, _ = losses(model, x, m, y, rank, delta, args.aux_rank_weight,
+                                             args.aux_delta_weight)
         opt.zero_grad(set_to_none=True)
         loss.backward()
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
         opt.step()
         sched.step()
         seen += len(y)
-        run_loss += loss.item()
+        run_loss += pol.item()        # 表示は手の損失だけ（--aux の有無で比べられるように）
         run_acc += (logits.argmax(1) == y).float().mean().item()
         if step % args.eval_every == 0 or step == args.steps:
             k = args.eval_every if step % args.eval_every == 0 else step % args.eval_every
@@ -117,7 +157,9 @@ def main(argv=None):
             print(json.dumps(rec, ensure_ascii=False))
             log.write(json.dumps(rec) + "\n")
             log.flush()
-            meta = {"learn_from": args.learn_from, "data": str(args.data), "valid_acc": rec["valid_acc"]}
+            meta = {"learn_from": args.learn_from, "data": str(args.data), "valid_acc": rec["valid_acc"],
+                    "aux": bool(model.aux_head is not None),
+                    "aux_loss": model.aux_loss if model.aux_head is not None else None}
             save(args.out / "last.pt", model, start + step, meta)
             if rec["valid_acc"] > best:
                 best = rec["valid_acc"]

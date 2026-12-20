@@ -163,3 +163,9 @@ def stats_lines(s):
     if s["deal_in"]:
         lines.append(f"平均の放銃点 {s['deal_in_points'] / s['deal_in']:.0f} 点")
     return lines
+
+
+def default_archives_dir() -> Path:
+    """牌譜の ZIP の置き場所: 環境変数 MAHJONG_LOGS_DIR があればそこ、無ければ data/riichilab/archives。"""
+    env = os.environ.get("MAHJONG_LOGS_DIR", "").strip()
+    return Path(env).expanduser() if env else Path(__file__).resolve().parents[1] / "data" / "riichilab" / "archives"

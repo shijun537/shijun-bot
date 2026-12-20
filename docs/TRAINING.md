@@ -58,8 +58,8 @@ python tools/build_dataset.py --export-steps 1000
 
 ## 4. GitHub Actions で毎日まとめて動かす（data.yml）
 
-`.github/workflows/data.yml` が毎日 10:30（日本時間）に、shijun-bot（ボットID 918）の成績と、前日ぶんの学習用の牌譜を作ります。
-結果は実行結果のページの「Summary」と「Artifacts」に出ます（成績は30日、牌譜は7日で消えます）。
+`.github/workflows/data.yml` が毎日 10:30（日本時間）に、ランク戦のボット shijun-oshijong-ai（ボットID 918）の成績と、前日ぶんの学習用の牌譜を作ります。
+結果は実行結果のページの「Summary」と「Artifacts」に出ます（成績は30日、牌譜は1日で消えます）。
 Actions の画面から「data」→「Run workflow」で手動でも動かせ、`train_steps` に 1 以上を入れると、
 その牌譜で CPU で小さく学習し、pxr と打ち比べた結果も Artifacts に残します。
 
@@ -89,8 +89,33 @@ python -m training.evaluate --candidate runs/try/best.pt --opponent pxr --games 
 自前モデルの学習と評価は pxr-mahjong を使わないので、WSL2 なしで Windows のまま動きます。
 riichienv には Windows 用の配布物（wheel）があり、GitHub Actions の Windows でも試験を通しています（GPU は試せていません）。
 
+#### フォルダの置き場所（SSD と HDD を分ける）
+
+例として、リポジトリを G ドライブ（SSD）、取ってきた牌譜の ZIP を F ドライブ（HDD）に置きます。
+
+| 置くもの | 場所 | 理由 |
+|---|---|---|
+| リポジトリ（コード） | `G:\AI\Gemini\shijun-oshijong-ai` | |
+| 牌譜の ZIP（取ってきたまま） | `F:\mahjong-logs` | 大きいが、読むのは変換するときだけなので HDD でよい |
+| 学習用に変換した牌譜 | リポジトリの中の `data\riichilab\games4p` | 学習中に何度も読むので SSD に置く |
+| 学習したモデル | リポジトリの中の `runs\` | 同上 |
+| 学習したモデルの控え | `F:\mahjong-models` | SSD が壊れたときのため |
+
+`data\` と `runs\` は Git の対象外なので、コミットやプルリクエストには入りません。
+
+最初の1回だけ、PowerShell で次を実行します。サインインの画面が出たら GitHub にサインインします（`git` が見つからないと出たら、https://git-scm.com から Git for Windows を入れます）。すでに同じ場所に取ってあれば、1行目は要りません。
+
+```
+git clone https://github.com/shijun537/shijun-oshijong-ai.git G:\AI\Gemini\shijun-oshijong-ai
+[Environment]::SetEnvironmentVariable("MAHJONG_LOGS_DIR", "F:\mahjong-logs", "User")
+```
+
+2行目で、牌譜の ZIP の置き場所を `F:\mahjong-logs` に決めます。設定したあとは PowerShell を開き直してください。
+`tools/download_archives.py` はそこに ZIP を保存し、`tools/build_dataset.py` はそこから ZIP を読みます。
+その場だけ別の場所を使うときは、`--out`（download_archives.py）や `--archives`（build_dataset.py）で指定できます。
+
 1. Python 3.12 を python.org から入れる（インストーラーで「Add python.exe to PATH」に印を付ける）。
-2. PowerShell で、このリポジトリのフォルダに移って仮想環境を作る:
+2. PowerShell で、このリポジトリのフォルダ（`cd G:\AI\Gemini\shijun-oshijong-ai`）に移って仮想環境を作る:
 
    ```
    py -3.12 -m venv .venv-train
@@ -116,6 +141,8 @@ riichienv には Windows 用の配布物（wheel）があり、GitHub Actions �
    python tools/build_dataset.py --check 20
    ```
 
+   ZIP は `F:\mahjong-logs` に、変換した牌譜はリポジトリの中の `data\riichilab\games4p` に入ります。
+
 6. 学習する。RTX 4060（8GB）なら gpu の大きさ・バッチ 1024 で収まる見込みです。メモリ不足と出たら `--batch 512` にします:
 
    ```
@@ -126,6 +153,13 @@ riichienv には Windows 用の配布物（wheel）があり、GitHub Actions �
    - 速さを決めるのは、牌譜から盤面を作る CPU の側です。`--workers` は CPU のコア数より少し少なめにします。
    - `runs/v1/log.jsonl` の `valid_acc`（確認用データの正解率）が伸びなくなったら止めどきです。Ctrl+C で止めても、`--init runs/v1/last.pt` で続きから学べます。
 7. 強さを測る（次の節）。
+8. 学習したモデルを F ドライブにも控えておく。`git pull` で新しいコードを取る前にも、そのたびに実行しておくと安心です:
+
+   ```
+   robocopy runs F:\mahjong-models\runs /E /XO
+   ```
+
+   `runs\` の中身を `F:\mahjong-models\runs` にコピーします。新しくなったファイルだけを写し、F 側のファイルは消しません。
 
 WSL2 の Ubuntu でも同じ手順で動きます（仮想環境は `python3 -m venv`、有効にするのは `source .venv-train/bin/activate`）。
 
@@ -142,6 +176,29 @@ WSL2 の Ubuntu でも同じ手順で動きます（仮想環境は `python3 -m 
 - 平均順位の差が標準誤差（± の数字）の2倍より小さいうちは、強くなったとは言えません。数百局が目安です。
 - ランク戦で使うモデルを切り替えたら、`docs/model_versions.csv` に切り替えた時刻と名前を1行足します。毎日の data ワークフローが版ごとに分けて集計します。
 - pxr を物差しにしたいときは、今まで通り `--opponent pxr` も使えます（pxr-mahjong が入った環境で）。
+
+### 順位と収支も一緒に予測させる（--aux）
+
+`--aux` を付けると、打つ手に加えて「その席の最終順位（1〜4位）」と「その局の収支（点）」も一緒に予測させます。
+囲碁の KataGo が「最後の陣地と点差」を一緒に予測させて学習を速めたのと同じ考え方で、予測そのものは打ち方には使いません。
+後で自己対戦の強化学習をするときの「局面の見込み」の土台にもなります。
+
+```
+python -m training.train --data data/riichilab/games4p --out runs/v2aux --preset gpu --device cuda `
+    --steps 200000 --batch 1024 --workers 6 --eval-every 2000 --aux
+```
+
+- 損失の重みは `--aux-rank-weight`（初期値 0.5）と `--aux-delta-weight`（初期値 0.5、収支は1万点を1として測る）で変えられます。まだ調整していない値です。
+- `log.jsonl` に `valid_rank_acc`（順位の正解率）と `valid_delta_mae`（収支の平均誤差、点）が増えます。`train_loss` と `valid_loss` は手の損失だけなので、`--aux` の有無で比べられます。
+- `--init` に `--aux` なしで学んだチェックポイントを渡すと、予測の頭を足してから続きを学びます。
+- `--aux-loss hlgauss` を付けると、収支を1つの値として当てる（回帰）代わりに、2,500点きざみの目盛りごとの確率として当てます（HL-Gauss。"Stop Regressing", ICML 2024）。
+  目盛りは ±30万点まであり、1局で動く点はこの範囲に収まるので、答えを丸めたり切り捨てたりはしません。予測値は確率で重みを付けた平均です。
+  回帰で学んだチェックポイントを `--aux-loss hlgauss` で続けることはできません（逆も同じ）。
+- 足す前と後を比べるときは、`--aux` 以外（牌譜・`--steps`・`--seed`）をそろえ、同じ配牌（`training.evaluate` の `--seed`）で打たせます。
+
+GitHub Actions では、data ワークフローを手動で動かすときに `compare_aux` に印を付けると、同じ牌譜・歩数・シードで足す前と後を学習し、
+ルールの相手・旧版のモデル（`reference_run` に data の実行ID）・お互いと打たせ、Summary に表を出します（`tools/compare_report.py`）。
+`compare_variants` で比べる版を2つか3つ選べます（`base,aux` が初期値。`base,aux,aux-hlgauss` なら、予測なしと回帰、回帰と HL-Gauss を隣どうしで比べます）。
 
 ### pxr の重みから続きを学ばない理由
 

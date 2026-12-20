@@ -20,6 +20,7 @@ ZIP の中の並び方は、公式の説明に細かく書かれていないた�
 """
 
 import argparse
+import glob
 import gzip
 import json
 import os
@@ -31,7 +32,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from riichilab_data import ATTRIBUTION, CC_BY_SINCE, is_complete, players_of, read_events, write_atomic  # noqa: E402
+from riichilab_data import (  # noqa: E402
+    ATTRIBUTION, CC_BY_SINCE, default_archives_dir, is_complete, players_of, read_events, write_atomic,
+)
 
 LOG_SUFFIXES = (".jsonl", ".jsonl.gz", ".json.gz", ".mjson", ".mjson.gz", ".log", ".log.gz")
 META_NAMES = ("games.json",)
@@ -96,13 +99,8 @@ def extract(zip_path, out_dir):
     return date, counts
 
 
-def iter_decisions(path, seats=range(4)):
-    """1局の牌譜から、判断の場面を (席, Observation, Action) で順に返す。
-
-    Observation は bot.py がサーバーから受け取るものと同じ RiichiEnv の形なので、
-    pxr-mahjong への入力や、教師あり学習の (入力, 正解の手) の組にそのまま使えます。
-    天鳳ルール（rule="tenhou"）で再生します。
-    """
+def _kyokus(path):
+    """1局の牌譜を RiichiEnv（天鳳ルール）で読み、局（Kyoku）の list を返す。"""
     from riichienv import MjaiReplay
 
     data = Path(path).read_bytes()
@@ -112,13 +110,42 @@ def iter_decisions(path, seats=range(4)):
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(data)
-        replay = MjaiReplay.from_jsonl(tmp, rule="tenhou")
-        for kyoku in replay.take_kyokus():
-            for seat in seats:
-                for obs, act in kyoku.steps(seat):
-                    yield seat, obs, act
+        return list(MjaiReplay.from_jsonl(tmp, rule="tenhou").take_kyokus())
     finally:
         os.unlink(tmp)
+
+
+def final_ranks(kyokus):
+    """半荘の最終順位（席ごとに 0=1位 〜 3=4位）。同点は席の若い方を上にする（天鳳と同じ）。"""
+    last = kyokus[-1]
+    scores = list(last.game_end_scores or last.end_scores)
+    order = sorted(range(4), key=lambda s: (-scores[s], s))
+    ranks = [0] * 4
+    for r, s in enumerate(order):
+        ranks[s] = r
+    return ranks
+
+
+def iter_decisions(path, seats=range(4), with_labels=False):
+    """1局の牌譜から、判断の場面を (席, Observation, Action) で順に返す。
+
+    Observation は bot.py がサーバーから受け取るものと同じ RiichiEnv の形なので、
+    pxr-mahjong への入力や、教師あり学習の (入力, 正解の手) の組にそのまま使えます。
+    天鳳ルール（rule="tenhou"）で再生します。
+
+    with_labels=True のときは (席, Observation, Action, 最終順位, その局の収支) を返します。
+    最終順位は 0=1位 〜 3=4位、収支はその席の局の終わりの持ち点 − 局の始まりの持ち点（点）。
+    """
+    kyokus = _kyokus(path)
+    ranks = final_ranks(kyokus) if with_labels and kyokus else None
+    for kyoku in kyokus:
+        start, end = list(kyoku.scores), list(kyoku.end_scores)
+        for seat in seats:
+            for obs, act in kyoku.steps(seat):
+                if with_labels:
+                    yield seat, obs, act, ranks[seat], end[seat] - start[seat]
+                else:
+                    yield seat, obs, act
 
 
 def check_games(paths):
@@ -145,16 +172,28 @@ def export_steps(paths, out_path, limit):
     return n
 
 
+def expand_zips(paths):
+    """ZIP の指定を広げる。PowerShell は F:\\mahjong-logs\\*.zip の * を広げずに渡すので、ここで広げる。"""
+    out = []
+    for p in paths:
+        hits = sorted(glob.glob(str(p))) if glob.has_magic(str(p)) else [str(p)]
+        out.extend(Path(h) for h in hits)
+    return out
+
+
 def main(argv=None):
     root = Path(__file__).resolve().parents[1] / "data" / "riichilab"
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("zips", nargs="*", type=Path, help="ZIP（省略すると data/riichilab/archives/*.zip）")
+    ap.add_argument("zips", nargs="*", type=Path, help="ZIP（省略すると --archives の中の *.zip を全部）")
+    ap.add_argument("--archives", type=Path,
+                    help="ZIP の置き場所（初期値は環境変数 MAHJONG_LOGS_DIR、無ければ data/riichilab/archives）")
     ap.add_argument("--out", type=Path, default=root / "games4p", help="保存先")
     ap.add_argument("--check", type=int, default=0, help="この数の局を RiichiEnv で再生して確かめる")
     ap.add_argument("--export-steps", type=int, default=0, help="判断の場面をこの数だけ書き出す")
     args = ap.parse_args(argv)
 
-    zips = args.zips or sorted((root / "archives").glob("*.zip"))
+    archives = args.archives or default_archives_dir()
+    zips = expand_zips(args.zips) if args.zips else sorted(archives.glob("*.zip"))
     if not zips and not (args.check or args.export_steps):
         sys.exit("ZIP がありません。先に python tools/download_archives.py --days 1 を実行してください。")
     args.out.mkdir(parents=True, exist_ok=True)

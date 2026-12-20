@@ -1,0 +1,333 @@
+"""2つのボットを、同じ牌山で席を回して打ち比べる（duplicate 形式）。運の分を差し引く補正つき。
+
+  python -m training.duplicate --a runs/v2/best.pt --b runs/v1/best.pt --seeds 100
+  python -m training.duplicate --a rule --b tsumogiri --seeds 5                  # pxr なしの動作確認
+  python -m training.duplicate --a rule --b rule:0.1 --mode 2v2 --seeds 300 --out dup.json
+
+しくみ:
+  1. 同じシードの牌山を、A と B の席割りを変えて何度も打ちます。
+     1v3（既定）: A が1人・B が3人。A の席を 0→1→2→3 と回して4半荘。
+     2v2      : A が2人・B が2人。席の組み合わせ6通りで6半荘。
+     RiichiEnv はシードが同じなら「n 番目の局の牌山」が打ち方によらず同じなので、
+     良い配牌や良いツモが A と B の両方に回り、運の差がかなり打ち消されます。
+  2. 1半荘ごとに「A の席の平均 − B の席の平均」を順位と素点（最終持ち点）で出し、
+     シードごとに平均したものを1標本として、差と 95% 信頼区間を出します。
+  3. 残った運を、AIVAT（arXiv 1612.06915）の考え方で差し引きます。牌譜から全員の手牌を再現し、
+     偶然で決まる場面ごとに「実際に来たもの − 来るはずだったものの平均」を足し合わせます。
+       配牌: その席の配牌の向聴数の良さ − 4人の平均
+       ツモ: 引いた牌が向聴数を進めたか（1/0） − まだ見えていない牌から引いたときに進める確率
+     どちらも打ち方によらず期待値が0なので、差し引いても平均は偏りません。
+     どれだけ差し引くか（係数）はシードを2つに分け、片方で求めた係数をもう片方に使います。
+
+出力の「同じ精度に要る半荘数」は、席を回さず毎回別の牌山で打つ普通の評価を1としたときの比です。
+0.25 なら、普通の評価の4分の1の半荘数で同じ幅の信頼区間になります。
+
+プレイヤーの指定は training.evaluate と同じ（pxr, pxr:<名前>, random, tsumogiri, rule, <パス>.pt）に加えて、
+  rule:<割合>   rule の打牌を、その割合だけ合法手からランダムに変える（rule との僅差を作る実験用）
+"""
+
+import argparse
+import itertools
+import json
+import math
+import random
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+# ---------------------------------------------------------------- 牌と向聴数
+
+_SUITS = {"m": 0, "p": 9, "s": 18}
+_HONORS = {"E": 27, "S": 28, "W": 29, "N": 30, "P": 31, "F": 32, "C": 33}
+
+
+def tile_kind(pai):
+    """mjai の牌（'5mr', 'E' など）を 0〜33 の種類に。"""
+    if pai in _HONORS:
+        return _HONORS[pai]
+    return _SUITS[pai[1]] + int(pai[0]) - 1
+
+
+def shanten(kinds):
+    """種類の並びから向聴数（和了形は -1）。副露で減った枚数（13-3n, 14-3n）にも使える。"""
+    from riichienv import calculate_shanten
+    seen = [0] * 34
+    ids = []
+    for k in kinds:
+        ids.append(k * 4 + seen[k])
+        seen[k] += 1
+    return calculate_shanten(ids)
+
+
+# ---------------------------------------------------------------- 運の見積もり（AIVAT 型の制御変数）
+
+def luck_from_log(log):
+    """牌譜（mjai の並び）から、席ごとの運の見積もりを返す。
+
+    戻り値: {"haipai": [4席], "draw": [4席]}
+      haipai: 各局の「その席の配牌の良さ（−向聴数） − 4人の平均」の合計
+      draw  : 各ツモの「向聴数を進めたら1 − 進める牌を引く確率」の合計
+    確率は、全員の手牌・捨て牌・副露・ドラ表示牌に出ていない牌から一様に引くとして計算します
+    （残りの山と王牌は区別できないので、全体を見た立場ではこれが正しい分布です）。
+    """
+    haipai = [0.0] * 4
+    draw = [0.0] * 4
+    hands = [[] for _ in range(4)]
+    shown = [0] * 34  # どこかに表に出た（または手牌にある）牌の枚数
+    for e in log:
+        t = e["type"]
+        if t == "start_kyoku":
+            shown = [0] * 34
+            hands = [[tile_kind(p) for p in h] for h in e["tehais"]]
+            for h in hands:
+                for k in h:
+                    shown[k] += 1
+            shown[tile_kind(e["dora_marker"])] += 1
+            good = [-shanten(h) for h in hands]
+            avg = sum(good) / 4
+            for s in range(4):
+                haipai[s] += good[s] - avg
+        elif t == "tsumo":
+            s, k = e["actor"], tile_kind(e["pai"])
+            h = hands[s]
+            base = shanten(h)
+            unseen = [4 - c for c in shown]
+            total = sum(unseen)
+            useful = [j for j in range(34) if unseen[j] > 0 and shanten(h + [j]) < base]
+            p_useful = sum(unseen[j] for j in useful) / total if total else 0.0
+            draw[s] += (1.0 if k in useful else 0.0) - p_useful
+            h.append(k)
+            shown[k] += 1
+        elif t == "dahai":
+            hands[e["actor"]].remove(tile_kind(e["pai"]))
+        elif t in ("chi", "pon", "daiminkan", "ankan"):
+            for p in e["consumed"]:
+                hands[e["actor"]].remove(tile_kind(p))
+        elif t == "kakan":
+            hands[e["actor"]].remove(tile_kind(e["pai"]))
+        elif t == "dora":
+            shown[tile_kind(e["dora_marker"])] += 1
+    return {"haipai": haipai, "draw": draw}
+
+
+LUCK_KEYS = ("haipai", "draw")
+
+# ---------------------------------------------------------------- プレイヤーと対局
+
+
+class NoisyRulePlayer:
+    """rule の打牌を eps の割合だけ合法の打牌からランダムに変える。rule と僅差のボットを作る実験用。"""
+
+    def __init__(self, eps, seed=0):
+        from training.baselines import RulePlayer
+        self.rule, self.eps, self.rnd = RulePlayer(), eps, random.Random(seed)
+
+    def new_game(self):
+        pass
+
+    def reseed(self, seed):
+        self.rnd.seed(seed)
+
+    def act(self, obs):
+        from riichienv import ActionType
+        a = self.rule.act(obs)
+        if a.action_type == ActionType.DISCARD and self.rnd.random() < self.eps:
+            return self.rnd.choice([x for x in obs.legal_actions() if x.action_type == ActionType.DISCARD])
+        return a
+
+
+def make_player(spec, device="cpu", seed=0):
+    if spec.startswith("rule:"):
+        return NoisyRulePlayer(float(spec[5:]), seed)
+    from training.evaluate import make_player as base
+    return base(spec, device, seed)
+
+
+def arrangements(mode):
+    """A が座る席の組の一覧。1v3 は4通り、2v2 は6通り。"""
+    if mode == "1v3":
+        return [(s,) for s in range(4)]
+    if mode == "2v2":
+        return list(itertools.combinations(range(4), 2))
+    raise ValueError(mode)
+
+
+def play_logged(players, seed):
+    """1半荘打って、最終の持ち点・順位・牌譜を返す。"""
+    from riichienv import GameRule, RiichiEnv
+    env = RiichiEnv(game_mode="4p-red-half", rule=GameRule.default_tenhou(), seed=seed)
+    for p in {id(p): p for p in players}.values():
+        p.new_game()
+    obs = env.reset()
+    while not env.done():
+        obs = env.step({s: players[s].act(o) for s, o in obs.items()})
+    return [int(x) for x in env.scores()], [int(x) for x in env.ranks()], env.mjai_log
+
+
+def game_record(a_seats, scores, ranks, luck):
+    """1半荘の「A の席の平均 − B の席の平均」。"""
+    b_seats = [s for s in range(4) if s not in a_seats]
+
+    def diff(xs):
+        return sum(xs[s] for s in a_seats) / len(a_seats) - sum(xs[s] for s in b_seats) / len(b_seats)
+
+    rec = {"a_seats": list(a_seats), "scores": scores, "ranks": ranks,
+           "rank_diff": diff(ranks), "score_diff": diff(scores),
+           "a_mean_rank": sum(ranks[s] for s in a_seats) / len(a_seats)}
+    for k in LUCK_KEYS:
+        rec["luck_" + k] = diff(luck[k])
+    return rec
+
+
+def play_duplicate(a, b, seeds, mode="1v3", log=print):
+    """seeds ごとに全部の席割りを打つ。戻り値: シードごとの半荘の記録の並び。"""
+    units = []
+    for i, seed in enumerate(seeds):
+        games = []
+        for j, a_seats in enumerate(arrangements(mode)):
+            for p in (a, b):
+                if hasattr(p, "reseed"):
+                    p.reseed(seed * 100 + j)
+            players = [a if s in a_seats else b for s in range(4)]
+            scores, ranks, mlog = play_logged(players, seed)
+            games.append(game_record(a_seats, scores, ranks, luck_from_log(mlog)))
+        units.append(games)
+        if log:
+            d = sum(g["rank_diff"] for g in games) / len(games)
+            log(f"牌山 {i + 1}/{len(seeds)}（シード {seed}）: 順位の差 A−B {d:+.2f}")
+    return units
+
+
+# ---------------------------------------------------------------- 集計
+
+
+def _mean(xs):
+    return sum(xs) / len(xs)
+
+
+def _var(xs):
+    m = _mean(xs)
+    return sum((x - m) ** 2 for x in xs) / max(len(xs) - 1, 1)
+
+
+def _fit(ys, cs):
+    """y を制御変数 c（期待値0）で説明する係数。最小二乗（切片あり）。"""
+    import numpy as np
+    X = np.array(cs, dtype=float)
+    y = np.array(ys, dtype=float)
+    X = X - X.mean(axis=0)
+    y = y - y.mean()
+    beta, *_ = np.linalg.lstsq(X, y, rcond=None)
+    return beta.tolist()
+
+
+MIN_SEEDS_FOR_LUCK = 40  # これより少ないと係数がぶれて、かえって幅が広がる
+
+
+def corrected(ys, cs, min_n=MIN_SEEDS_FOR_LUCK):
+    """2分割の交差推定で係数を決め、y − β·c を返す。係数を当てる側のデータで係数を決めないので偏らない。
+    標本が min_n より少ないときは補正せず、そのまま返す（係数は None）。"""
+    n = len(ys)
+    if n < min_n:
+        return list(ys), None
+    folds = [list(range(0, n, 2)), list(range(1, n, 2))]
+    out = list(ys)
+    betas = []
+    for fit_idx, use_idx in ((folds[0], folds[1]), (folds[1], folds[0])):
+        beta = _fit([ys[i] for i in fit_idx], [cs[i] for i in fit_idx])
+        betas.append(beta)
+        for i in use_idx:
+            out[i] = ys[i] - sum(bk * ck for bk, ck in zip(beta, cs[i]))
+    return out, [_mean([b[k] for b in betas]) for k in range(len(betas[0]))]
+
+
+def _interval(xs):
+    m = _mean(xs)
+    se = math.sqrt(_var(xs) / len(xs))
+    return {"mean": m, "se": se, "ci95": [m - 1.96 * se, m + 1.96 * se]}
+
+
+def summarize(units, keys=LUCK_KEYS):
+    """シードごとの記録から、差・信頼区間・分散の比べを出す。"""
+    G = len(units[0])
+    out = {"seeds": len(units), "games": len(units) * G, "games_per_seed": G}
+    for target in ("rank_diff", "score_diff"):
+        unit_y = [_mean([g[target] for g in u]) for u in units]
+        unit_c = [[_mean([g["luck_" + k] for g in u]) for k in keys] for u in units]
+        unit_y_cv, beta = corrected(unit_y, unit_c)
+
+        # 普通の評価（毎回別の牌山）の1半荘あたりの分散: 席割りごとに、シードをまたいだ分散を平均
+        single_var = _mean([_var([u[j][target] for u in units]) for j in range(G)])
+        single_cv_var = []
+        for j in range(G):
+            ys = [u[j][target] for u in units]
+            cs = [[u[j]["luck_" + k] for k in keys] for u in units]
+            single_cv_var.append(_var(corrected(ys, cs)[0]))
+        single_cv_var = _mean(single_cv_var)
+
+        dup_var = _var(unit_y) * G          # 1半荘あたりに直した分散
+        dup_cv_var = _var(unit_y_cv) * G
+
+        def ratio(v):
+            return v / single_var if single_var > 0 else float("nan")
+
+        out[target] = {
+            "duplicate": _interval(unit_y),
+            "duplicate_luck": _interval(unit_y_cv),
+            "luck_coef": dict(zip(keys, beta)) if beta else None,
+            "var_per_game": {"independent": single_var, "luck_only": single_cv_var,
+                             "duplicate": dup_var, "duplicate_luck": dup_cv_var},
+            "games_ratio": {"luck_only": ratio(single_cv_var), "duplicate": ratio(dup_var),
+                            "duplicate_luck": ratio(dup_cv_var)},
+        }
+    out["a_mean_rank"] = _mean([g["a_mean_rank"] for u in units for g in u])
+    return out
+
+
+def report(res):
+    lines = []
+    for target, name, unit in (("rank_diff", "平均順位の差 A−B（小さいほど A が強い）", ".3f"),
+                               ("score_diff", "平均素点の差 A−B（点）", ".0f")):
+        r = res[target]
+        lines.append(name)
+        for k, label in (("duplicate", "席を回す"), ("duplicate_luck", "席を回す＋運の補正")):
+            iv = r[k]
+            lines.append(f"  {label}: {iv['mean']:{unit}}  95%区間 [{iv['ci95'][0]:{unit}}, {iv['ci95'][1]:{unit}}]")
+        g = r["games_ratio"]
+        if r["luck_coef"] is None:
+            lines.append(f"  （牌山が {MIN_SEEDS_FOR_LUCK} 未満なので運の補正はしていません）")
+        lines.append(f"  同じ精度に要る半荘数（普通の評価=1）: 運の補正だけ {g['luck_only']:.2f}、"
+                     f"席を回す {g['duplicate']:.2f}、両方 {g['duplicate_luck']:.2f}")
+    return "\n".join(lines)
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--a", required=True, help="比べたいボット（候補）")
+    ap.add_argument("--b", required=True, help="比べる相手（基準）")
+    ap.add_argument("--mode", choices=("1v3", "2v2"), default="1v3")
+    ap.add_argument("--seeds", type=int, default=20, help="牌山の数。半荘数は 1v3 で4倍、2v2 で6倍")
+    ap.add_argument("--seed", type=int, default=1000, help="最初の牌山のシード")
+    ap.add_argument("--device", default="cpu")
+    ap.add_argument("--out", type=Path, help="結果を JSON で保存する")
+    ap.add_argument("--quiet", action="store_true")
+    args = ap.parse_args(argv)
+
+    a = make_player(args.a, args.device, args.seed)
+    b = make_player(args.b, args.device, args.seed + 1) if args.b != args.a else a
+    t0 = time.time()
+    units = play_duplicate(a, b, range(args.seed, args.seed + args.seeds), args.mode,
+                           log=None if args.quiet else print)
+    res = {"a": args.a, "b": args.b, "mode": args.mode, **summarize(units),
+           "seconds": round(time.time() - t0, 1)}
+    print(json.dumps(res, ensure_ascii=False))
+    print(report(res))
+    if args.out:
+        args.out.write_text(json.dumps(res, ensure_ascii=False, indent=1) + "\n")
+    return res
+
+
+if __name__ == "__main__":
+    main()

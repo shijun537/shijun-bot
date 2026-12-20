@@ -1,13 +1,12 @@
-# ランク戦を GitHub Actions で打つ。
-# - 決まった時刻（schedule）と、Actions の画面からの手動実行（workflow_dispatch）だけで動きます。
+# ランク戦を GitHub Actions で打つ（手動のときだけ）。
+# - Actions の画面からの手動実行（workflow_dispatch）でだけ動きます。決まった時刻の自動実行はしません
+#   （非公開リポジトリの無料時間を使い切らないため。定期的に打つのは手元の PC で。README 参照）。
 #   プルリクエストでは動かないので、他人のプルリクエストからトークンを使われることはありません。
 # - トークンはリポジトリの Secrets「RIICHILAB_TOKEN」からだけ読みます。ログには出しません。
 # - 同時に2つ動かないようにしています（RiichiLab は1ボット1接続まで）。
 name: ranked
 
 on:
-  schedule:
-    - cron: "0 */6 * * *"   # 6時間ごと（UTC。日本時間の 9時・15時・21時・3時）
   workflow_dispatch:
     inputs:
       games:
