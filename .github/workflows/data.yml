@@ -60,6 +60,7 @@ jobs:
           retention-days: 30
 
   dataset:
+    if: ${{ !inputs.compare_aux }}   # compare_aux のときは compare-aux ジョブが自分で牌譜を取る
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
@@ -140,15 +141,12 @@ jobs:
           retention-days: 14
 
   # 順位と収支の予測（--aux）を足す前（base）と後（aux）を、同じ牌譜・歩数・シードで学習し、
-  # どちらもルールの相手と、旧版のモデル（reference_run）と、同じ配牌で打たせる。
-  compare-aux-train:
+  # どちらもルールの相手・旧版のモデル（reference_run）・お互いと、同じ配牌で打たせる。
+  # Actions の保存容量を使わないように、牌譜の取得から比較まで1つのジョブで行い、結果は Summary に出す。
+  compare-aux:
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.compare_aux }}
-    needs: dataset
     runs-on: ubuntu-24.04
-    timeout-minutes: 340
-    strategy:
-      matrix:
-        variant: [base, aux]
+    timeout-minutes: 350
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -156,10 +154,12 @@ jobs:
           python-version: "3.12"
       - name: 入力の確かめ
         env:
+          DAYS: ${{ inputs.days }}
           STEPS: ${{ inputs.train_steps }}
           GAMES: ${{ inputs.eval_games }}
           REF: ${{ inputs.reference_run }}
         run: |
+          case "$DAYS" in (''|*[!0-9]*) echo "::error::日数は数字で指定してください"; exit 1;; esac
           case "$STEPS" in (''|*[!0-9]*) echo "::error::歩数は数字で指定してください"; exit 1;; esac
           case "$GAMES" in (''|*[!0-9]*) echo "::error::対局数は数字で指定してください"; exit 1;; esac
           case "$REF" in (*[!0-9]*) echo "::error::reference_run は実行IDの数字か空にしてください"; exit 1;; esac
@@ -168,10 +168,15 @@ jobs:
           python -m pip install --upgrade pip
           pip install "torch>=2.15,<2.16" --index-url https://download.pytorch.org/whl/cpu
           pip install -r requirements-train.txt
-      - uses: actions/download-artifact@v4
-        with:
-          name: games4p-${{ github.run_id }}
-          path: data/riichilab/games4p
+      - name: 牌譜の取得と変換
+        env:
+          DAYS: ${{ inputs.days }}
+        run: |
+          set -o pipefail
+          python tools/download_archives.py --days "$DAYS"
+          python tools/build_dataset.py | tail -5
+          rm -rf data/riichilab/archives
+          echo "4人打ちの局ファイル: $(find data/riichilab/games4p -name '*.json.gz' | wc -l)"
       - uses: actions/download-artifact@v4
         if: ${{ inputs.reference_run != '' }}
         with:
@@ -179,73 +184,45 @@ jobs:
           path: ref
           run-id: ${{ inputs.reference_run }}
           github-token: ${{ github.token }}
-      - name: CPU で学習（${{ matrix.variant }}）
+      - name: 足す前（base）を学習
         env:
           STEPS: ${{ inputs.train_steps }}
-          VARIANT: ${{ matrix.variant }}
         run: |
           set -o pipefail
-          extra=""
-          if [ "$VARIANT" = aux ]; then extra="--aux"; fi
-          python -m training.train --data data/riichilab/games4p --out "runs/$VARIANT" --preset small \
-            --steps "$STEPS" --batch 256 --eval-every 2000 --eval-batches 200 --workers 3 --seed 0 $extra | tee "train-$VARIANT.txt"
-      - name: ルールの相手と打ち比べ
+          python -m training.train --data data/riichilab/games4p --preset small --steps "$STEPS" --batch 256 \
+            --eval-every 2000 --eval-batches 200 --workers 3 --seed 0 --out cmp/runs/base 2>&1 | tee cmp-train-base.txt | tail -3
+      - name: 足した後（aux）を同じ条件で学習
+        env:
+          STEPS: ${{ inputs.train_steps }}
+        run: |
+          set -o pipefail
+          python -m training.train --data data/riichilab/games4p --preset small --steps "$STEPS" --batch 256 \
+            --eval-every 2000 --eval-batches 200 --workers 3 --seed 0 --out cmp/runs/aux --aux 2>&1 | tee cmp-train-aux.txt | tail -3
+      - name: 同じ配牌で打ち比べ（4つずつ並べて）
         env:
           GAMES: ${{ inputs.eval_games }}
-          VARIANT: ${{ matrix.variant }}
+          REF: ${{ inputs.reference_run }}
         run: |
           set -o pipefail
-          python -m training.evaluate --candidate "runs/$VARIANT/best.pt" --opponent rule --games "$GAMES" \
-            --out "runs/$VARIANT/eval-rule.json" | tail -2
-      - name: 旧版のモデルと打ち比べ
-        if: ${{ inputs.reference_run != '' }}
-        env:
-          GAMES: ${{ inputs.eval_games }}
-          VARIANT: ${{ matrix.variant }}
-        run: |
-          set -o pipefail
-          python -m training.evaluate --candidate "runs/$VARIANT/best.pt" --opponent ref/runs/cpu/best.pt \
-            --games "$GAMES" --out "runs/$VARIANT/eval-ref.json" | tail -2
-      - uses: actions/upload-artifact@v4
-        with:
-          name: compare-${{ matrix.variant }}-${{ github.run_id }}
-          path: |
-            runs/${{ matrix.variant }}
-            train-${{ matrix.variant }}.txt
-          retention-days: 14
-
-  compare-aux-report:
-    needs: compare-aux-train
-    runs-on: ubuntu-24.04
-    timeout-minutes: 240
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - name: インストール（CPU 用 PyTorch と riichienv）
-        run: |
-          python -m pip install --upgrade pip
-          pip install "torch>=2.15,<2.16" --index-url https://download.pytorch.org/whl/cpu
-          pip install -r requirements-train.txt
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: compare-*-${{ github.run_id }}
-          merge-multiple: true
-          path: cmp
-      - name: 足した後（aux）と前（base）を直接打たせる
-        env:
-          GAMES: ${{ inputs.eval_games }}
-        run: |
-          set -o pipefail
-          python -m training.evaluate --candidate cmp/runs/aux/best.pt --opponent cmp/runs/base/best.pt \
-            --games "$GAMES" --out cmp/aux-vs-base.json | tail -2
-          python -m training.evaluate --candidate cmp/runs/base/best.pt --opponent cmp/runs/aux/best.pt \
-            --games "$GAMES" --out cmp/base-vs-aux.json | tail -2
+          ev() { OMP_NUM_THREADS=1 python -m training.evaluate --candidate "$1" --opponent "$2" --games "$GAMES" --out "$3" > "$3.log" 2>&1; }
+          ev cmp/runs/base/best.pt rule cmp/runs/base/eval-rule.json &
+          ev cmp/runs/aux/best.pt rule cmp/runs/aux/eval-rule.json &
+          ev cmp/runs/aux/best.pt cmp/runs/base/best.pt cmp/aux-vs-base.json &
+          ev cmp/runs/base/best.pt cmp/runs/aux/best.pt cmp/base-vs-aux.json &
+          wait
+          if [ -n "$REF" ]; then
+            ev cmp/runs/base/best.pt ref/runs/cpu/best.pt cmp/runs/base/eval-ref.json &
+            ev cmp/runs/aux/best.pt ref/runs/cpu/best.pt cmp/runs/aux/eval-ref.json &
+            wait
+          fi
+          for f in cmp/runs/*/eval-*.json cmp/*-vs-*.json; do test -s "$f" || { echo "::error::$f がありません"; tail -5 "$f.log"; exit 1; }; done
       - name: まとめ
         run: python tools/compare_report.py cmp | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
+        continue-on-error: true   # 保存容量が足りないときも、結果は Summary に残る
         with:
-          name: compare-report-${{ github.run_id }}
-          path: cmp
-          retention-days: 30
+          name: compare-aux-${{ github.run_id }}
+          path: |
+            cmp
+            cmp-train-*.txt
+          retention-days: 14
