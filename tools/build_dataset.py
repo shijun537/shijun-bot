@@ -20,6 +20,7 @@ ZIP の中の並び方は、公式の説明に細かく書かれていないた�
 """
 
 import argparse
+import glob
 import gzip
 import json
 import os
@@ -31,7 +32,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from riichilab_data import ATTRIBUTION, CC_BY_SINCE, is_complete, players_of, read_events, write_atomic  # noqa: E402
+from riichilab_data import (  # noqa: E402
+    ATTRIBUTION, CC_BY_SINCE, default_archives_dir, is_complete, players_of, read_events, write_atomic,
+)
 
 LOG_SUFFIXES = (".jsonl", ".jsonl.gz", ".json.gz", ".mjson", ".mjson.gz", ".log", ".log.gz")
 META_NAMES = ("games.json",)
@@ -145,16 +148,28 @@ def export_steps(paths, out_path, limit):
     return n
 
 
+def expand_zips(paths):
+    """ZIP の指定を広げる。PowerShell は F:\\mahjong-logs\\*.zip の * を広げずに渡すので、ここで広げる。"""
+    out = []
+    for p in paths:
+        hits = sorted(glob.glob(str(p))) if glob.has_magic(str(p)) else [str(p)]
+        out.extend(Path(h) for h in hits)
+    return out
+
+
 def main(argv=None):
     root = Path(__file__).resolve().parents[1] / "data" / "riichilab"
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("zips", nargs="*", type=Path, help="ZIP（省略すると data/riichilab/archives/*.zip）")
+    ap.add_argument("zips", nargs="*", type=Path, help="ZIP（省略すると --archives の中の *.zip を全部）")
+    ap.add_argument("--archives", type=Path,
+                    help="ZIP の置き場所（初期値は環境変数 MAHJONG_LOGS_DIR、無ければ data/riichilab/archives）")
     ap.add_argument("--out", type=Path, default=root / "games4p", help="保存先")
     ap.add_argument("--check", type=int, default=0, help="この数の局を RiichiEnv で再生して確かめる")
     ap.add_argument("--export-steps", type=int, default=0, help="判断の場面をこの数だけ書き出す")
     args = ap.parse_args(argv)
 
-    zips = args.zips or sorted((root / "archives").glob("*.zip"))
+    archives = args.archives or default_archives_dir()
+    zips = expand_zips(args.zips) if args.zips else sorted(archives.glob("*.zip"))
     if not zips and not (args.check or args.export_steps):
         sys.exit("ZIP がありません。先に python tools/download_archives.py --days 1 を実行してください。")
     args.out.mkdir(parents=True, exist_ok=True)
