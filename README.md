@@ -1,11 +1,14 @@
-# shijun-bot（pxr-mahjong で打つ RiichiLab 用ボット）
+# shijun-bot
 
-RiichiLab（https://riichi.dev）の4人打ちランク戦に出すボットです。
+麻雀AIの対戦場 [RiichiLab](https://riichi.dev) の4人打ちランク戦に出ているボットです。
 打牌・鳴き・リーチ・和了の判断は、Shintaro Minami 氏の [pxr-mahjong](https://github.com/ShintaroMinami/pxr-mahjong) に任せています。
-pxr-mahjong は天鳳ルール・4人・半荘・赤ありで学習したAIで、RiichiLab のルールと同じ前提です。
+pxr-mahjong は天鳳ルール（4人・半荘・赤あり）で学習したAIで、RiichiLab と同じルールを前提にしています。
 
-返事は必ずサーバーが示した選択肢（possible_actions）の中から選びます。
-pxr がエラーを出した、2秒以内に答えなかった、候補に無い手を返した、のどれかのときは、前の版と同じツモ切り（鳴き・ロンは見送り）で返すので、反則（チョンボ）や時間切れにはなりません。
+このリポジトリにあるのは、RiichiLab のサーバーと pxr-mahjong をつなぐ部分です。
+
+- 返事は必ずサーバーが示した選択肢（possible_actions）の中から選ぶので、反則（チョンボ）になりません。
+- pxr がエラーを出した、2秒以内に答えなかった、候補に無い手を返した、のどれかのときは、ツモ切り（鳴き・ロンは見送り）で返して時間切れを防ぎます。
+- GitHub Actions で、決まった時刻に自動でランク戦を打てます（下の「GitHub Actions で打つ」）。
 
 ## ライセンスと作者表示（必ず読んでください）
 
@@ -41,19 +44,18 @@ Ubuntu 24.04 には Python 3.12 が入っています。
 
 ## 2. ボットを手元に持ってくる（最初の1回だけ）
 
-このリポジトリは非公開なので、GitHub へのサインインが必要です。GitHub CLI を使うのが簡単です。
-
 ```
 sudo apt update
-sudo apt install -y python3-venv git gh
-gh auth login
-gh repo clone shijun537/shijun-bot
+sudo apt install -y python3-venv git
+git clone https://github.com/shijun537/shijun-bot.git
 cd shijun-bot
 ```
 
+リポジトリが非公開のときは GitHub へのサインインが必要です。`sudo apt install -y gh` で GitHub CLI を入れ、`gh auth login` のあと `gh repo clone shijun537/shijun-bot` で取ってきてください。
+
 （プルリクエストをマージする前に試すときは、続けて `git checkout pxr-bot` を実行します。）
 
-GitHub CLI を使わない場合は、ブラウザで GitHub の「Code」→「Download ZIP」から ZIP を落とし、Ubuntu から `/mnt/c/Users/（Windowsのユーザー名）/Downloads/` にある ZIP を展開しても構いません。
+Git を使わない場合は、ブラウザで GitHub の「Code」→「Download ZIP」から ZIP を落とし、Ubuntu から `/mnt/c/Users/（Windowsのユーザー名）/Downloads/` にある ZIP を展開しても構いません。
 
 ## 3. インストール（最初の1回だけ）
 
@@ -115,6 +117,25 @@ python bot.py --ranked
 - 1つのボットが同時につなげるのは1接続だけです。2つ同時に起動しないでください。
 - 新しく登録したボット（My Bots で「pending」）のときは、まず `python bot.py` で検証対局を1回打ちます。ツモ切り時代の成績と分けたいときは、pxr 用に別のボットを登録する手もあります。
 
+## GitHub Actions で打つ（PC なし）
+
+`.github/workflows/ranked.yml` が、6時間ごと（日本時間の 3時・9時・15時・21時）にランク戦を4試合打ちます。
+Actions の画面から、試合数を決めて手動で動かすこともできます。設定するのはトークンの登録だけです。
+
+1. GitHub でこのリポジトリを開き、「Settings」→「Secrets and variables」→「Actions」を開きます。
+2. 「New repository secret」を押し、Name に `RIICHILAB_TOKEN`、Secret にボットのトークンを入れて「Add secret」を押します。
+3. 「Actions」タブ →「ranked」→「Run workflow」で、試合数を入れて動かせば試せます。
+
+- トークンは Secrets からだけ読み、ログには出しません。登録したトークンは、あとから自分でも見られません（変えるときは登録し直します）。
+- この仕組みは、時刻と手動の実行でだけ動きます。プルリクエストでは動かないので、他人のプルリクエストからトークンを使われることはありません。
+- 同時に2つ動かないようにしてあります（RiichiLab は1つのボットにつき同時接続1つまで）。手元の PC で同じボットを動かしている間は、Actions が接続を断られて失敗します。
+- 各回の `bot.log` は Actions の実行結果の「Artifacts」に14日間残ります。
+- 公開リポジトリでは、GitHub が用意する実行環境を無料で使えます。非公開リポジトリでは、月ごとの無料時間を超えると止まります。
+- 公開リポジトリで60日間コミットが無いと、GitHub が定期実行を自動で止めます。そのときは Actions の画面で有効に戻してください。
+- 打つ間隔を変えるときは `ranked.yml` の `cron` を、試合数を変えるときは `default: "4"` と `'4'` を書き換えます。
+
+`.github/workflows/test.yml` は、プルリクエストのたびに模擬サーバーで反則が出ないかを確かめます（トークンは使いません）。
+
 ## オプション
 
 | オプション | 意味 |
@@ -150,3 +171,5 @@ python bot.py --ranked
 - `tools/download_weights.py`: 重みの取得
 - `tests/mock_server.py`: 手元で試すための模擬サーバー
 - `tests/test_recovery.py`: pxr が途中で失敗しても、立て直したあとに同じ手を選ぶかを確かめるテスト
+- `.github/workflows/ranked.yml`: GitHub Actions でランク戦を打つ設定
+- `.github/workflows/test.yml`: プルリクエストごとの模擬対局テスト

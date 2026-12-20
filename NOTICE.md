@@ -15,5 +15,5 @@ bot.py の初回起動のときに、配布元（pxr-mahjong の GitHub Releases
 
 ## このリポジトリのコード
 
-bot.py、pxr_agent.py、tests/、tools/ は shijun-bot のためのコードです。
-pxr-mahjong の重みを使って動かす以上、上の CC BY-NC 4.0 の条件（非営利・作者表示）に従って使ってください。
+bot.py、pxr_agent.py、tests/、tools/、.github/ は shijun-bot のために書いたコードで、pxr-mahjong のコードは含みません。
+動かすと pxr-mahjong の重みを使うので、その使い方は上の CC BY-NC 4.0 の条件（非営利・作者表示）に従います。
