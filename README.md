@@ -1,102 +1,175 @@
-# shijun-bot（RiichiLab 用の最小ボット）
+# shijun-bot
 
-RiichiLab の検証対局に通し、ランク戦に出すための、いちばん簡単なボットです。
-打牌の番は引いた牌をそのまま切り（ツモ切り）、鳴きやロンはすべて見送ります。
-返事は必ずサーバーが示した選択肢（possible_actions）の中から選ぶので、反則（チョンボ）にはなりません。
+麻雀AIの対戦場 [RiichiLab](https://riichi.dev) の4人打ちランク戦に出ているボットです。
+打牌・鳴き・リーチ・和了の判断は、Shintaro Minami 氏の [pxr-mahjong](https://github.com/ShintaroMinami/pxr-mahjong) に任せています。
+pxr-mahjong は天鳳ルール（4人・半荘・赤あり）で学習したAIで、RiichiLab と同じルールを前提にしています。
 
-トークンはファイルに書かず、環境変数 `RIICHILAB_TOKEN` で渡します。
-トークンは誰にも見せないでください。ログを人に見せるときも、トークンが入っていないか確かめてください（このボットはトークンをログに書きません）。
+このリポジトリにあるのは、RiichiLab のサーバーと pxr-mahjong をつなぐ部分です。
 
-## 1. 準備（最初の1回だけ）
+- 返事は必ずサーバーが示した選択肢（possible_actions）の中から選ぶので、反則（チョンボ）になりません。
+- pxr がエラーを出した、2秒以内に答えなかった、候補に無い手を返した、のどれかのときは、ツモ切り（鳴き・ロンは見送り）で返して時間切れを防ぎます。
+- GitHub Actions で、決まった時刻に自動でランク戦を打てます（下の「GitHub Actions で打つ」）。
 
-ダウンロードしたとき、bot.py が `bot.txt` という名前になっていることがあります。そのときは `bot.py` に名前を変えてください（Windows では、エクスプローラーの「表示」で「ファイル名拡張子」をオンにすると変えられます）。名前を変えずに `py bot.txt` で動かしても同じように動きます。
+## ライセンスと作者表示（必ず読んでください）
 
-Python 3.10 以上が必要です。このフォルダ（bot.py がある場所）で次を実行します。
+- 学習済みの重みは **CC BY-NC 4.0**（非営利のみ・作者表示が必要）です。重みはこのリポジトリに入れず、配布元から各自で取得します。
+- RiichiLab のボットの説明欄には、次のように出典を書いておいてください。
 
-macOS / Linux:
+  ```
+  Decisions by pxr-mahjong (c) Shintaro Minami, weights licensed CC BY-NC 4.0.
+  https://github.com/ShintaroMinami/pxr-mahjong
+  ```
+
+- 詳しくは [NOTICE.md](NOTICE.md) を見てください。
+
+## 必要なもの
+
+- Python 3.12 以上
+- Linux（x86_64 / aarch64）か、Apple シリコンの Mac。pxr-mahjong の配布物（wheel）がこの2つにしか無いためです。
+- **Windows では WSL2 の Ubuntu で動かすのがおすすめです。** Windows にそのまま入れると、Rust でのビルドが必要になります。
+- GPU は無くても動きます。CPU 4コアの環境で、1手あたり平均0.015秒、いちばん遅い手でも0.2秒ほどでした（RiichiLab の目安は0.5秒以内）。
+
+## 1. WSL2 の Ubuntu を用意する（Windows・最初の1回だけ）
+
+すでに WSL2 の Ubuntu がある場合は飛ばしてください。
+
+PowerShell を「管理者として実行」で開き、次を実行してから再起動します。
 
 ```
-python3 -m pip install -r requirements.txt
+wsl --install -d Ubuntu-24.04
 ```
 
-Windows（PowerShell）:
+再起動後に開く Ubuntu の画面で、ユーザー名とパスワードを決めます。以降のコマンドはすべて Ubuntu の画面で実行します。
+Ubuntu 24.04 には Python 3.12 が入っています。
+
+## 2. ボットを手元に持ってくる（最初の1回だけ）
 
 ```
-py -m pip install -r requirements.txt
+sudo apt update
+sudo apt install -y python3-venv git
+git clone https://github.com/shijun537/shijun-bot.git
+cd shijun-bot
 ```
 
-## 2. トークンを設定する（ターミナルを開くたびに）
+リポジトリが非公開のときは GitHub へのサインインが必要です。`sudo apt install -y gh` で GitHub CLI を入れ、`gh auth login` のあと `gh repo clone shijun537/shijun-bot` で取ってきてください。
 
-macOS / Linux:
+（プルリクエストをマージする前に試すときは、続けて `git checkout pxr-bot` を実行します。）
+
+Git を使わない場合は、ブラウザで GitHub の「Code」→「Download ZIP」から ZIP を落とし、Ubuntu から `/mnt/c/Users/（Windowsのユーザー名）/Downloads/` にある ZIP を展開しても構いません。
+
+## 3. インストール（最初の1回だけ）
+
+`shijun-bot` フォルダの中で実行します。
+
+```
+python3 -m venv .venv
+source .venv/bin/activate
+pip install "torch>=2.15,<2.16" --index-url https://download.pytorch.org/whl/cpu
+pip install -r requirements.txt
+python tools/download_weights.py
+```
+
+- 3行目は CPU 用の PyTorch を先に入れる手順です。飛ばすと GPU 用の大きな PyTorch（数GB）が入ります。NVIDIA の GPU を使うなら、この行は飛ばしてください。
+- 最後の行で重み（約29MB）が `~/.cache/pxr-mahjong/models` に入ります。「重み pxr_7M_v1.1 を確かめました」と出れば成功です。
+- `pip install -r requirements.txt` で「yamawake が見つからない」と出たときは、次を実行してからもう一度入れてください（Rust でのビルドが必要です）。
+
+  ```
+  pip install "yamawake @ git+https://github.com/ShintaroMinami/yamawake-mahjong-arena.git@v0.21.1"
+  ```
+
+次に Ubuntu を開いたときは、`cd shijun-bot` と `source .venv/bin/activate` を実行してから使います。
+
+## 4. 手元で試す（トークン不要）
+
+本物のサーバーにつなぐ前に、同梱の模擬サーバーで反則が出ないことと、1手の時間を確かめられます。
+
+```
+python tests/mock_server.py --games 2 --random-seat &
+RIICHILAB_TOKEN=dummy python bot.py --ranked --games 2 --url ws://127.0.0.1:8765
+```
+
+模擬サーバーはランダムに打つ3人と半荘を打たせ、最後に次のような集計を出します。`"illegal": 0, "not_in_possible": 0` なら反則なしです。
+
+```
+集計: {"requests": 1020, "illegal": 0, "not_in_possible": 0, ...}
+```
+
+ボット側のログには対局ごとに「pxr 184 回、ツモ切りに切り替え 0 回、いちばん遅かった手 0.15 秒」のような行が出ます。いちばん遅かった手が0.5秒を大きく超えるときは、`--threads 2` などを付けて試してください。
+
+## 5. トークンを設定する（ターミナルを開くたびに）
 
 ```
 export RIICHILAB_TOKEN="ここにトークン"
 ```
 
-Windows（PowerShell）:
+トークンは誰にも見せないでください。ログを人に見せるときも、トークンが入っていないか確かめてください（このボットはトークンをログに書きません）。
+
+## 6. 対局する
+
+shijun-bot はすでに検証に合格して active なので、そのままランク戦に出られます。
 
 ```
-$env:RIICHILAB_TOKEN="ここにトークン"
+python bot.py --ranked
 ```
 
-## 3. 検証対局を打つ
-
-ボットの状態が My Bots（https://riichi.dev/bots）で「pending」になっていることを確かめてから実行します。
-
-macOS / Linux:
-
-```
-python3 bot.py
-```
-
-Windows:
-
-```
-py bot.py
-```
-
-接続先は `wss://game.riichi.dev/ws/validate` です。ツモ切りボット3体と東風戦を1回打ち、1分ほどで終わります。
-東風戦ですが、実際には南4局まで進むことがあります。東4局が終わった時点で誰も30000点に届いていないと南場に延長される「南入」のルールのためと思われます（公式ドキュメントには書かれていません）。相手がツモ切りだけで全局流局になりやすいので、南4局まで進むのが普通です。
-
-うまくいくと、ログの最後はこうなります。
-
-```
-INFO 対局終了。最終点数: [...]
-INFO 検証に合格しました！ {'type': 'validation_result', 'passed': True}
-```
-
-合格するとボットは自動で有効になります。My Bots を開き直して、shijun-bot が「active」になっていれば完了です。
-
-ログは画面に出るほか、同じフォルダの `bot.log` にも残ります。
-
-## 4. ランク戦に出る
-
-ボットが active になったら、`--ranked` を付けて実行します。
-
-```
-python3 bot.py --ranked
-```
-
-（Windows は `py bot.py --ranked`）
-
-- 1回の実行で1試合（東南戦）打って終わります。
-- 続けて何試合も打たせたいときは `--games 10` のように回数を指定します。`--games 0` なら Ctrl+C で止めるまで打ち続けます。
-- 対戦相手が集まるまで待ちます。相手がそろうまでは何も表示されないことがあります。
+- 1回の実行で1試合（東南戦）打って終わります。`--games 10` で10試合、`--games 0` なら Ctrl+C で止めるまで打ち続けます。
+- 対戦相手がそろうまで待ちます。その間は何も表示されないことがあります。
 - 1つのボットが同時につなげるのは1接続だけです。2つ同時に起動しないでください。
+- 新しく登録したボット（My Bots で「pending」）のときは、まず `python bot.py` で検証対局を1回打ちます。ツモ切り時代の成績と分けたいときは、pxr 用に別のボットを登録する手もあります。
 
-このボットはツモ切りしかしないので、ランク戦ではまず勝てません。強くしたいときは bot.py の `choose_action` を書き換えます。
+## GitHub Actions で打つ（PC なし）
+
+`.github/workflows/ranked.yml` が、6時間ごと（日本時間の 3時・9時・15時・21時）にランク戦を4試合打ちます。
+Actions の画面から、試合数を決めて手動で動かすこともできます。設定するのはトークンの登録だけです。
+
+1. GitHub でこのリポジトリを開き、「Settings」→「Secrets and variables」→「Actions」を開きます。
+2. 「New repository secret」を押し、Name に `RIICHILAB_TOKEN`、Secret にボットのトークンを入れて「Add secret」を押します。
+3. 「Actions」タブ →「ranked」→「Run workflow」で、試合数を入れて動かせば試せます。
+
+- トークンは Secrets からだけ読み、ログには出しません。登録したトークンは、あとから自分でも見られません（変えるときは登録し直します）。
+- この仕組みは、時刻と手動の実行でだけ動きます。プルリクエストでは動かないので、他人のプルリクエストからトークンを使われることはありません。
+- 同時に2つ動かないようにしてあります（RiichiLab は1つのボットにつき同時接続1つまで）。手元の PC で同じボットを動かしている間は、Actions が接続を断られて失敗します。
+- 各回の `bot.log` は Actions の実行結果の「Artifacts」に14日間残ります。
+- 公開リポジトリでは、GitHub が用意する実行環境を無料で使えます。非公開リポジトリでは、月ごとの無料時間を超えると止まります。
+- 公開リポジトリで60日間コミットが無いと、GitHub が定期実行を自動で止めます。そのときは Actions の画面で有効に戻してください。
+- 打つ間隔を変えるときは `ranked.yml` の `cron` を、試合数を変えるときは `default: "4"` と `'4'` を書き換えます。
+
+`.github/workflows/test.yml` は、プルリクエストのたびに模擬サーバーで反則が出ないかを確かめます（トークンは使いません）。
+
+## オプション
+
+| オプション | 意味 |
+|---|---|
+| `--ranked` | ランク戦に出る（付けなければ検証対局） |
+| `--games N` | ランク戦で打つ試合数。0 なら止めるまで（初期値 1） |
+| `--device cuda` | NVIDIA の GPU で動かす（初期値は cpu。Mac は `mps`） |
+| `--threads N` | CPU で使うスレッド数（初期値は自動） |
+| `--think-limit 秒` | pxr の答えを待つ最大秒数。超えたらツモ切りで返す（初期値 2.0。RiichiLab の猶予は1手3秒） |
+| `--no-model` | pxr を使わず、前の版と同じツモ切りだけで打つ |
+| `--weights 名前` | 別の重みを使う（`pxr_7M_v1.0` など） |
 
 ## うまくいかないとき
 
 | 出てくるメッセージ | 意味と対処 |
 |---|---|
-| `環境変数 RIICHILAB_TOKEN にボットのトークンを設定してください。` | 手順2を、bot.py を動かすのと同じターミナルでやり直してください。 |
-| `接続を断られました（HTTP 401 など）: Token verification failed` | トークンが違うか、作り直しで古くなっています。My Bots で「Regenerate Token」を押し、新しいトークンで手順2からやり直してください。 |
+| `pxr-mahjong が入っていません` | 手順3をやり直してください。`source .venv/bin/activate` を忘れていることが多いです。 |
+| `pxr-mahjong の重みを読み込めませんでした` | 重みの取得に失敗しています。`python tools/download_weights.py` を実行して、出てきたエラーを確かめてください。 |
+| `pxr が 2.0 秒以内に答えなかったので、ツモ切りで返します` | 手元の CPU が混んでいます。ほかの重いアプリを閉じるか、`--threads` を変えてみてください。たまに出るだけなら問題ありません。 |
+| `この対局の残りはツモ切りで打ちます` | pxr が続けて失敗したので、その対局だけツモ切りに切り替えました。次の対局からはまた pxr で打ちます。何度も出るときは `bot.log` を見てください。 |
+| `環境変数 RIICHILAB_TOKEN にボットのトークンを設定してください。` | 手順5を、bot.py を動かすのと同じターミナルでやり直してください。 |
+| `接続を断られました（HTTP 401 など）: Token verification failed` | トークンが違うか、作り直しで古くなっています。My Bots で「Regenerate Token」を押し、新しいトークンで手順5からやり直してください。 |
 | `... Bot is inactive` | 検証では「pending」、ランク戦では「active」のボットしかつなげません。My Bots で状態を確かめてください。 |
-| `... Bot is already validating` | 前の検証対局がまだ続いています。少し待ってからやり直してください。 |
 | `サーバーにつながりませんでした` | ネットワークか、サーバーの一時的な不調です。少し待ってからやり直してください。 |
-| `検証に不合格: ... disconnected` | 途中で接続が切れました。スリープや回線の切り替えが起きない状態で、もう一度実行してください。 |
-| `検証に不合格: ... penalized (illegal action)` | 反則と判定されました。`bot.log` の ERROR の行を見てください。 |
-| `返信が反則扱いになりました` | 同上。`bot.log` を確認してください。 |
+| `返信が反則扱いになりました` | `bot.log` の ERROR の行を見てください。 |
 
-もっと細かいログを見たいときは、実行前に `export LOG_LEVEL=DEBUG`（Windows は `$env:LOG_LEVEL="DEBUG"`）を設定すると、毎回の返信も表示されます。
+もっと細かいログを見たいときは、実行前に `export LOG_LEVEL=DEBUG` を設定すると、毎回の返信と pxr の手も表示されます。
+
+## ファイル
+
+- `bot.py`: RiichiLab との通信と、時間切れ・エラー時のツモ切りへの切り替え
+- `pxr_agent.py`: pxr-mahjong の呼び出し。対局のイベントを記録し、pxr が途中で失敗しても記録から立て直します
+- `tools/download_weights.py`: 重みの取得
+- `tests/mock_server.py`: 手元で試すための模擬サーバー
+- `tests/test_recovery.py`: pxr が途中で失敗しても、立て直したあとに同じ手を選ぶかを確かめるテスト
+- `.github/workflows/ranked.yml`: GitHub Actions でランク戦を打つ設定
+- `.github/workflows/test.yml`: プルリクエストごとの模擬対局テスト

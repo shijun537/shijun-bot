@@ -1,0 +1,70 @@
+# ランク戦を GitHub Actions で打つ。
+# - 決まった時刻（schedule）と、Actions の画面からの手動実行（workflow_dispatch）だけで動きます。
+#   プルリクエストでは動かないので、他人のプルリクエストからトークンを使われることはありません。
+# - トークンはリポジトリの Secrets「RIICHILAB_TOKEN」からだけ読みます。ログには出しません。
+# - 同時に2つ動かないようにしています（RiichiLab は1ボット1接続まで）。
+name: ranked
+
+on:
+  schedule:
+    - cron: "0 */6 * * *"   # 6時間ごと（UTC。日本時間の 9時・15時・21時・3時）
+  workflow_dispatch:
+    inputs:
+      games:
+        description: "打つ試合数"
+        required: true
+        default: "4"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: riichilab-ranked
+  cancel-in-progress: false
+
+jobs:
+  play:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 重みのキャッシュ
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pxr-mahjong
+          key: pxr-weights-v1
+
+      - name: インストール（CPU 用 PyTorch と pxr-mahjong）
+        run: |
+          python -m pip install --upgrade pip
+          pip install "torch>=2.15,<2.16" --index-url https://download.pytorch.org/whl/cpu
+          pip install -r requirements.txt
+
+      - name: 重みの取得
+        run: python tools/download_weights.py
+
+      - name: ランク戦
+        env:
+          RIICHILAB_TOKEN: ${{ secrets.RIICHILAB_TOKEN }}
+          GAMES: ${{ inputs.games || '4' }}
+        run: |
+          if [ -z "$RIICHILAB_TOKEN" ]; then
+            echo "::error::Secrets に RIICHILAB_TOKEN がありません。README の「GitHub Actions で打つ」を見てください。"
+            exit 1
+          fi
+          case "$GAMES" in (''|*[!0-9]*) echo "::error::試合数は数字で指定してください"; exit 1;; esac
+          python bot.py --ranked --games "$GAMES"
+
+      - name: ログを保存
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bot-log-${{ github.run_id }}
+          path: bot.log
+          if-no-files-found: ignore
+          retention-days: 14

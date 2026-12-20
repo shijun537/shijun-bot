@@ -1,0 +1,46 @@
+# 模擬サーバーで反則が出ないかを確かめる（トークンは使いません）。
+name: test
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  mock:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 重みのキャッシュ
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pxr-mahjong
+          key: pxr-weights-v1
+
+      - name: インストール
+        run: |
+          python -m pip install --upgrade pip
+          pip install "torch>=2.15,<2.16" --index-url https://download.pytorch.org/whl/cpu
+          pip install -r requirements.txt
+          python tools/download_weights.py
+
+      - name: 立て直しのテスト
+        run: python tests/test_recovery.py
+
+      - name: 模擬サーバーで2試合
+        run: |
+          python tests/mock_server.py --games 2 --random-seat &
+          server=$!
+          sleep 3
+          RIICHILAB_TOKEN=dummy python bot.py --ranked --games 2 --url ws://127.0.0.1:8765
+          wait "$server"

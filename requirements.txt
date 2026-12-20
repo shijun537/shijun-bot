@@ -1,1 +1,4 @@
+# pxr-mahjong とその依存（riichienv, torch, yamawake）は配布元のページから入れます
+--find-links https://shintarominami.github.io/pxr-mahjong
+pxr-mahjong==1.0.0
 websockets>=14
