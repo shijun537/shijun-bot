@@ -130,4 +130,4 @@ jobs:
             runs/cpu
             train.txt
             eval.txt
-          retention-days: 3
+          retention-days: 14
