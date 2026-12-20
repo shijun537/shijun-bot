@@ -1,0 +1,86 @@
+# 学習したモデルを打ち比べる（トークンは使いません）。
+# data ワークフローの「CPU で試し学習」が残した cpu-run-<実行ID> の best.pt を、相手と打たせます。
+# 相手: rule（簡単なルール）、tsumogiri、pxr、または別の実行ID（その実行の best.pt、旧版との比較）
+name: eval
+
+on:
+  workflow_dispatch:
+    inputs:
+      candidate_run:
+        description: "候補のモデルを作った data ワークフローの実行ID"
+        required: true
+      opponent:
+        description: "相手（rule / tsumogiri / pxr / 別の実行ID）"
+        required: true
+        default: "rule"
+      games:
+        description: "対局数"
+        required: true
+        default: "200"
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  eval:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 入力の確かめ
+        env:
+          CAND: ${{ inputs.candidate_run }}
+          OPP: ${{ inputs.opponent }}
+          GAMES: ${{ inputs.games }}
+        run: |
+          case "$CAND" in (''|*[!0-9]*) echo "::error::実行IDは数字で指定してください"; exit 1;; esac
+          case "$GAMES" in (''|*[!0-9]*) echo "::error::対局数は数字で指定してください"; exit 1;; esac
+          case "$OPP" in (rule|tsumogiri|pxr) ;; (*[!0-9]*|'') echo "::error::相手は rule / tsumogiri / pxr / 実行ID"; exit 1;; esac
+      - name: 重みのキャッシュ
+        if: ${{ inputs.opponent == 'pxr' }}
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pxr-mahjong
+          key: pxr-weights-v1
+      - name: インストール
+        env:
+          OPP: ${{ inputs.opponent }}
+        run: |
+          python -m pip install --upgrade pip
+          pip install "torch>=2.15,<2.16" --index-url https://download.pytorch.org/whl/cpu
+          if [ "$OPP" = pxr ]; then pip install -r requirements.txt && python tools/download_weights.py; else pip install -r requirements-train.txt; fi
+      - uses: actions/download-artifact@v4
+        with:
+          name: cpu-run-${{ inputs.candidate_run }}
+          path: cand
+          run-id: ${{ inputs.candidate_run }}
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v4
+        if: ${{ inputs.opponent != 'rule' && inputs.opponent != 'tsumogiri' && inputs.opponent != 'pxr' }}
+        with:
+          name: cpu-run-${{ inputs.opponent }}
+          path: opp
+          run-id: ${{ inputs.opponent }}
+          github-token: ${{ github.token }}
+      - name: 打ち比べ
+        env:
+          OPP: ${{ inputs.opponent }}
+          GAMES: ${{ inputs.games }}
+          CAND: ${{ inputs.candidate_run }}
+        run: |
+          set -o pipefail
+          case "$OPP" in (rule|tsumogiri|pxr) opp="$OPP";; (*) opp=opp/runs/cpu/best.pt;; esac
+          python -m training.evaluate --candidate cand/runs/cpu/best.pt --opponent "$opp" --games "$GAMES" \
+            --out eval.json | tee eval.txt
+          { echo "## 実行 $CAND のモデル と $OPP"; echo '```'; tail -2 eval.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: eval-${{ github.run_id }}
+          path: |
+            eval.json
+            eval.txt
+          retention-days: 30
