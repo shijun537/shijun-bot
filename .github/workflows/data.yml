@@ -30,7 +30,7 @@ on:
         required: false
         default: ""
       compare_variants:
-        description: "compare_aux で比べる2つ（base: 予測なし、aux: 収支を回帰で、aux-hlgauss: 収支を HL-Gauss で）"
+        description: "compare_aux で比べる版を , で2つか3つ（base: 予測なし、aux: 収支を回帰で、aux-hlgauss: 収支を HL-Gauss で）。隣どうしを比べる"
         required: false
         default: "base,aux"
 
@@ -171,12 +171,16 @@ jobs:
           case "$STEPS" in (''|*[!0-9]*) echo "::error::歩数は数字で指定してください"; exit 1;; esac
           case "$GAMES" in (''|*[!0-9]*) echo "::error::対局数は数字で指定してください"; exit 1;; esac
           case "$REF" in (*[!0-9]*) echo "::error::reference_run は実行IDの数字か空にしてください"; exit 1;; esac
-          A="${VARIANTS%%,*}"; B="${VARIANTS#*,}"
-          for v in "$A" "$B"; do
-            case "$v" in (base|aux|aux-hlgauss) ;; (*) echo "::error::compare_variants は base / aux / aux-hlgauss から2つを , で"; exit 1;; esac
+          list=$(echo "$VARIANTS" | tr ',' ' ')
+          n=0
+          for v in $list; do
+            case "$v" in (base|aux|aux-hlgauss) ;; (*) echo "::error::compare_variants は base / aux / aux-hlgauss から2つか3つを , で"; exit 1;; esac
+            n=$((n + 1))
           done
-          test "$A" != "$B" || { echo "::error::違う2つを指定してください"; exit 1; }
-          { echo "A=$A"; echo "B=$B"; } >> "$GITHUB_ENV"
+          if [ "$n" -lt 2 ] || [ "$n" -gt 3 ] || [ "$(printf '%s\n' $list | sort -u | wc -l)" -ne "$n" ]; then
+            echo "::error::違う版を2つか3つ指定してください"; exit 1
+          fi
+          echo "VARIANTS_LIST=$list" >> "$GITHUB_ENV"
       - name: インストール（CPU 用 PyTorch と riichienv）
         run: |
           python -m pip install --upgrade pip
@@ -198,43 +202,48 @@ jobs:
           path: ref
           run-id: ${{ inputs.reference_run }}
           github-token: ${{ github.token }}
-      - name: 1つ目（${{ env.A }}）を学習
+      - name: 同じ条件で順番に学習（${{ env.VARIANTS_LIST }}）
         env:
           STEPS: ${{ inputs.train_steps }}
         run: |
           set -o pipefail
-          python tools/compare_report.py --flags "$A" > /dev/null
-          python -m training.train --data data/riichilab/games4p --preset small --steps "$STEPS" --batch 256 \
-            --eval-every 2000 --eval-batches 200 --workers 3 --seed 0 --out "cmp/runs/$A" \
-            $(python tools/compare_report.py --flags "$A") 2>&1 | tee "cmp-train-$A.txt" | tail -3
-      - name: 2つ目（${{ env.B }}）を同じ条件で学習
-        env:
-          STEPS: ${{ inputs.train_steps }}
-        run: |
-          set -o pipefail
-          python -m training.train --data data/riichilab/games4p --preset small --steps "$STEPS" --batch 256 \
-            --eval-every 2000 --eval-batches 200 --workers 3 --seed 0 --out "cmp/runs/$B" \
-            $(python tools/compare_report.py --flags "$B") 2>&1 | tee "cmp-train-$B.txt" | tail -3
-      - name: 同じ配牌で打ち比べ（4つずつ並べて）
+          for v in $VARIANTS_LIST; do
+            echo "::group::$v を学習"
+            python -u -m training.train --data data/riichilab/games4p --preset small --steps "$STEPS" --batch 256 \
+              --eval-every 1000 --eval-batches 100 --workers 3 --seed 0 --out "cmp/runs/$v" \
+              $(python tools/compare_report.py --flags "$v") 2>&1 | tee "cmp-train-$v.txt"
+            echo "::endgroup::"
+          done
+      - name: 同じ配牌で打ち比べ（並べて）
         env:
           GAMES: ${{ inputs.eval_games }}
           REF: ${{ inputs.reference_run }}
         run: |
           set -o pipefail
           ev() { OMP_NUM_THREADS=1 python -m training.evaluate --candidate "$1" --opponent "$2" --games "$GAMES" --out "$3" > "$3.log" 2>&1; }
-          ev "cmp/runs/$A/best.pt" rule "cmp/runs/$A/eval-rule.json" &
-          ev "cmp/runs/$B/best.pt" rule "cmp/runs/$B/eval-rule.json" &
-          ev "cmp/runs/$B/best.pt" "cmp/runs/$A/best.pt" "cmp/$B-vs-$A.json" &
-          ev "cmp/runs/$A/best.pt" "cmp/runs/$B/best.pt" "cmp/$A-vs-$B.json" &
+          set -- $VARIANTS_LIST
+          for v in "$@"; do
+            ev "cmp/runs/$v/best.pt" rule "cmp/runs/$v/eval-rule.json" &
+            if [ -n "$REF" ]; then ev "cmp/runs/$v/best.pt" ref/runs/cpu/best.pt "cmp/runs/$v/eval-ref.json" & fi
+          done
+          prev=""
+          for v in "$@"; do
+            if [ -n "$prev" ]; then
+              ev "cmp/runs/$v/best.pt" "cmp/runs/$prev/best.pt" "cmp/$v-vs-$prev.json" &
+              ev "cmp/runs/$prev/best.pt" "cmp/runs/$v/best.pt" "cmp/$prev-vs-$v.json" &
+            fi
+            prev="$v"
+          done
           wait
-          if [ -n "$REF" ]; then
-            ev "cmp/runs/$A/best.pt" ref/runs/cpu/best.pt "cmp/runs/$A/eval-ref.json" &
-            ev "cmp/runs/$B/best.pt" ref/runs/cpu/best.pt "cmp/runs/$B/eval-ref.json" &
-            wait
-          fi
           for f in cmp/runs/*/eval-*.json cmp/*-vs-*.json; do test -s "$f" || { echo "::error::$f がありません"; tail -5 "$f.log"; exit 1; }; done
       - name: まとめ
-        run: python tools/compare_report.py cmp "$A" "$B" | tee -a "$GITHUB_STEP_SUMMARY"
+        run: |
+          set -- $VARIANTS_LIST
+          prev=""
+          for v in "$@"; do
+            if [ -n "$prev" ]; then python tools/compare_report.py cmp "$prev" "$v" | tee -a "$GITHUB_STEP_SUMMARY"; fi
+            prev="$v"
+          done
       - uses: actions/upload-artifact@v4
         continue-on-error: true   # 保存容量が足りないときも、結果は Summary に残る
         with:

@@ -164,7 +164,7 @@ python -m training.train --data data/riichilab/games4p --out runs/v2aux --preset
 
 GitHub Actions では、data ワークフローを手動で動かすときに `compare_aux` に印を付けると、同じ牌譜・歩数・シードで足す前と後を学習し、
 ルールの相手・旧版のモデル（`reference_run` に data の実行ID）・お互いと打たせ、Summary に表を出します（`tools/compare_report.py`）。
-`compare_variants` で比べる2つを選べます（`base,aux` が初期値。回帰と HL-Gauss を比べるなら `aux,aux-hlgauss`）。
+`compare_variants` で比べる版を2つか3つ選べます（`base,aux` が初期値。`base,aux,aux-hlgauss` なら、予測なしと回帰、回帰と HL-Gauss を隣どうしで比べます）。
 
 ### pxr の重みから続きを学ばない理由
 
