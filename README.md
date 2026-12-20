@@ -8,7 +8,7 @@ pxr-mahjong は天鳳ルール（4人・半荘・赤あり）で学習したAI�
 
 - 返事は必ずサーバーが示した選択肢（possible_actions）の中から選ぶので、反則（チョンボ）になりません。
 - pxr がエラーを出した、2秒以内に答えなかった、候補に無い手を返した、のどれかのときは、ツモ切り（鳴き・ロンは見送り）で返して時間切れを防ぎます。
-- GitHub Actions で、決まった時刻に自動でランク戦を打てます（下の「GitHub Actions で打つ」）。
+- 決まった時刻のランク戦は、手元の Windows PC のタスクスケジューラで打たせます（下の「決まった時刻に打つ」）。
 
 ## ライセンスと作者表示（必ず読んでください）
 
@@ -117,22 +117,45 @@ python bot.py --ranked
 - 1つのボットが同時につなげるのは1接続だけです。2つ同時に起動しないでください。
 - 新しく登録したボット（My Bots で「pending」）のときは、まず `python bot.py` で検証対局を1回打ちます。ツモ切り時代の成績と分けたいときは、pxr 用に別のボットを登録する手もあります。
 
-## GitHub Actions で打つ（PC なし）
+## 決まった時刻に打つ（Windows のタスクスケジューラ）
 
-`.github/workflows/ranked.yml` が、6時間ごと（日本時間の 3時・9時・15時・21時）にランク戦を4試合打ちます。
-Actions の画面から、試合数を決めて手動で動かすこともできます。設定するのはトークンの登録だけです。
+手元の Windows PC で、毎日決まった時刻にランク戦を打たせられます。ボットは WSL2 の Ubuntu の中で動き、PC がついていてログオンしている間だけ打ちます。
+先に手順1〜4を済ませ、Ubuntu の `~/shijun-bot` に `.venv` ができている状態にしておきます。
+
+1. PowerShell（管理者でなくてよい）で、トークンを Windows のユーザー環境変数に入れます。`ここにトークン` を置き換えてください。
+
+   ```
+   [Environment]::SetEnvironmentVariable("RIICHILAB_TOKEN", "ここにトークン", "User")
+   ```
+
+2. 同じ PowerShell で、タスクを登録します。`（Ubuntuのユーザー名）` は Ubuntu で `whoami` と打つと出る名前です。
+
+   ```
+   cd \\wsl.localhost\Ubuntu-24.04\home\（Ubuntuのユーザー名）\shijun-bot\tools\windows
+   powershell -ExecutionPolicy Bypass -File .\register_ranked_task.ps1
+   ```
+
+   毎日 3:00・9:00・15:00・21:00 に4試合ずつ打つタスク「shijun-bot ranked」ができます。時刻と試合数は `-Times 09:00,21:00 -Games 2` のように変えられます。
+
+3. すぐ試すときは `Start-ScheduledTask -TaskName 'shijun-bot ranked'` を実行し、Ubuntu の `~/shijun-bot/bot.log` を見ます。
+
+- トークンは、タスクが動くたびにユーザー環境変数から読み、その回だけ Ubuntu に渡します。スクリプトにもタスクにも書き込みません。ただし、ユーザー環境変数はこの Windows アカウントでログオンできる人なら見られます。
+- 前の回が終わっていないときは、次の回を飛ばします。PC が止まっていた時刻の回は、つけたときに1回だけ動きます。
+- タスクを消すときは `powershell -ExecutionPolicy Bypass -File .\register_ranked_task.ps1 -Remove` です。
+- Ubuntu の名前が違うとき（`wsl -l` で確認）は `-Distro`、フォルダが違うときは `-RepoDir` で指定します。
+
+## GitHub Actions で打つ（手動）
+
+`.github/workflows/ranked.yml` で、PC なしでもランク戦を打てます。非公開リポジトリの無料時間を使い切らないよう、決まった時刻の自動実行はせず、手動のときだけ動きます。
 
 1. GitHub でこのリポジトリを開き、「Settings」→「Secrets and variables」→「Actions」を開きます。
 2. 「New repository secret」を押し、Name に `RIICHILAB_TOKEN`、Secret にボットのトークンを入れて「Add secret」を押します。
-3. 「Actions」タブ →「ranked」→「Run workflow」で、試合数を入れて動かせば試せます。
+3. 「Actions」タブ →「ranked」→「Run workflow」で、試合数を入れて動かします。
 
 - トークンは Secrets からだけ読み、ログには出しません。登録したトークンは、あとから自分でも見られません（変えるときは登録し直します）。
-- この仕組みは、時刻と手動の実行でだけ動きます。プルリクエストでは動かないので、他人のプルリクエストからトークンを使われることはありません。
-- 同時に2つ動かないようにしてあります（RiichiLab は1つのボットにつき同時接続1つまで）。手元の PC で同じボットを動かしている間は、Actions が接続を断られて失敗します。
+- プルリクエストでは動かないので、他人のプルリクエストからトークンを使われることはありません。
+- RiichiLab は1つのボットにつき同時接続1つまでです。PC のタスクと Actions が同時に動くと、あとからつないだ方が断られて失敗します。
 - 各回の `bot.log` は Actions の実行結果の「Artifacts」に14日間残ります。
-- 公開リポジトリでは、GitHub が用意する実行環境を無料で使えます。非公開リポジトリでは、月ごとの無料時間を超えると止まります。
-- 公開リポジトリで60日間コミットが無いと、GitHub が定期実行を自動で止めます。そのときは Actions の画面で有効に戻してください。
-- 打つ間隔を変えるときは `ranked.yml` の `cron` を、試合数を変えるときは `default: "4"` と `'4'` を書き換えます。
 
 `.github/workflows/test.yml` は、プルリクエストのたびに模擬サーバーで反則が出ないかを確かめます（トークンは使いません）。
 
@@ -184,5 +207,6 @@ python tools/build_dataset.py --check 20                    # 4人打ちだけ�
 - `tools/download_weights.py`: 重みの取得
 - `tests/mock_server.py`: 手元で試すための模擬サーバー
 - `tests/test_recovery.py`: pxr が途中で失敗しても、立て直したあとに同じ手を選ぶかを確かめるテスト
-- `.github/workflows/ranked.yml`: GitHub Actions でランク戦を打つ設定
+- `.github/workflows/ranked.yml`: GitHub Actions でランク戦を打つ設定（手動のときだけ）
+- `tools/windows/register_ranked_task.ps1`: Windows のタスクスケジューラに、決まった時刻にランク戦を打つタスクを登録する
 - `.github/workflows/test.yml`: プルリクエストごとの模擬対局テスト
