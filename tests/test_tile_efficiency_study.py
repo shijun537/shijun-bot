@@ -47,8 +47,21 @@ def test_small_game():
     assert r["is_best"] and r["keeps"] and r["sh_before"] == 1 and r["uk"] == 16 and r["n_best"] == 2, r
     assert r["dora_cut"] is False and r["best_has_dora"] is False
     assert final_ranks(ev) == [1, 2, 3, 4]
+    # ドラが 9m（表示牌 8m）なら、2m を切る外れは「ドラを残した」にならない（9p を切れば両方できる）
+    ev[1]["dora_marker"] = "8m"
+    ev[3] = {"type": "dahai", "actor": 0, "pai": "2m", "tsumogiri": False}
+    r = list(decisions(ev))[0]
+    assert not r["is_best"] and not r["keeps"] and r["keep_value"] is False and r["best_names"] == ["9m", "9p"], r
     ref = tileeff_analyze([parse_tiles(hand).count(t) for t in range(34)])
     assert ref[0].ukeire.total == 16
+    # テンパイで、2p 単騎（残り3枚）より北単騎（ドラ表示牌に1枚見えていて残り2枚）を選ぶ → 么九牌の待ち
+    t2 = ["1m", "2m", "3m", "4p", "5p", "6p", "7s", "8s", "9s", "5m", "6m", "7m", "2p"]
+    ev2 = [ev[0], dict(ev[1], tehais=[t2, other, other, other], dora_marker="N"),
+           {"type": "tsumo", "actor": 0, "pai": "N"}, {"type": "dahai", "actor": 0, "pai": "2p", "tsumogiri": False},
+           {"type": "end_kyoku"}, {"type": "end_game"}]
+    r = list(decisions(ev2))[0]
+    assert (not r["is_best"] and r["keeps"] and r["sh_before"] == 0 and r["yaochu_wait"]
+            and (r["uk"], r["uk_best"]) == (2, 3) and r["best_names"] == ["4z"]), r
     print("手で書いた1局: OK")
 
 
@@ -81,6 +94,14 @@ def test_random_games_and_pipeline():
         assert allp["n"] == len(recs) and allp["lo"] <= allp["p"] <= allp["hi"]
         old = (out / "results.md").read_text()
         assert "受け入れ最大" in old
+        out2 = d / "out2"
+        analyze.main(["--zip", str(z), "--games", "2", "--min-games", "1", "--top", "2", "--workers", "2",
+                      "--out", str(out2), "--reasons"])
+        recs2 = [json.loads(x) for x in gzip.open(out2 / "decisions.jsonl.gz", "rt")]
+        devs = [r for r in recs2 if not r["is_best"] and r["others_riichi"] == 0 and r["sh_before"] >= 1]
+        assert devs and all(r.get("d2") and "tanyao" in r and "hand" in r for r in devs)
+        report.main(["--out", str(out2)])
+        assert "分類: 打点" in (out2 / "results.md").read_text()
     print("ランダムな対局で一通り: OK")
 
 

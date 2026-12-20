@@ -62,12 +62,43 @@ METRICS = {
 }
 
 
-def collect(path):
+VALUE = (("keep_value", "ドラ・赤を残した"), ("tanyao", "タンヤオに寄せた"), ("flush", "染め手に寄せた"),
+         ("yakuhai_keep", "役牌の対子を残した"))
+WAIT = (("yaochu_wait", "テンパイで么九牌の待ちを選んだ"),)
+SHAPE = (("nu_over_best", "2手先の受け入れが多い牌を選んだ"), ("gs_over_best", "1向聴で良形になりやすい牌を選んだ"),
+         ("furiten_avoid", "フリテンでない待ちを選んだ"))
+CLASSES = ("降り（立直者の現物を切った）", "打点", "么九牌の待ち", "形", "僅差（受け入れが最大の9割以上）",
+           "向聴数を落とした", "どれでもない")
+
+
+def reason_class(r):
+    """外れを1つの理由に分ける（CLASSES の順で先に当たったもの）。
+
+    観点は2つ: 守備（降り）と攻め（打点・么九牌の待ち）。形・僅差は攻めの残りの内訳。
+    """
+    if r["others_riichi"] > 0 and r.get("safe"):
+        return CLASSES[0]
+    if any(r.get(k) for k, _ in VALUE):
+        return "打点"
+    if any(r.get(k) for k, _ in WAIT):
+        return "么九牌の待ち"
+    if any(r.get(k) for k, _ in SHAPE):
+        return "形"
+    if r["keeps"] and r["uk_best"] > 0 and r["uk"] / r["uk_best"] >= 0.9:
+        return CLASSES[4]
+    if not r["keeps"]:
+        return "向聴数を落とした"
+    return "どれでもない"
+
+
+def collect(path, examples=None):
     groups = defaultdict(lambda: defaultdict(Rate))
     dev = defaultdict(lambda: defaultdict(Rate))
     for line in gzip.open(path, "rt", encoding="utf-8"):
         r = json.loads(line)
         g = r["g"]
+        if r.get("gs") is not None and r.get("gs_of_best") is not None:
+            r["gs_over_best"] = r["gs"] > r["gs_of_best"] + 1e-9
         defend = r["others_riichi"] > 0
         keys = [("全体", "全部"), ("強さ", r["tier"]), ("最終順位", str(r["rank"])),
                 ("向聴数", sh_bucket(r["sh_before"])), ("巡目", turn_bucket(r["turn"])),
@@ -87,6 +118,23 @@ def collect(path):
             if r.get("d2"):
                 m["is_best2"].add(g, r["is_best2"])
                 m["is_best_nu"].add(g, r["is_best_nu"])
+
+        # 外れを守備（降り）と攻め（打点・么九牌の待ち）の観点で分ける。
+        # 立直のない場面は2手先まで計算した場面だけ（形を判定するため）。立直のある場面は全部（形は2手先なしで判定）
+        if not r["is_best"] and "tanyao" in r and (defend or r.get("d2") or r["sh_before"] == 0):
+            c = reason_class(r)
+            rr = dev[("理由", f"{r['tier']}・立直{'あり' if defend else 'なし'}")]
+            for name in CLASSES:
+                if defend or name != CLASSES[0]:
+                    rr["分類: " + name].add(g, c == name)
+            for k, name in VALUE + WAIT + SHAPE:
+                rr["重なりあり: " + name].add(g, bool(r.get(k)))
+            if defend:
+                rr["重なりあり: 現物を切り、向聴数も落とした（手を崩して降りた）"].add(g, bool(r.get("safe")) and not r["keeps"])
+            if examples is not None and r["tier"] == "top" and not defend:
+                examples.append({"hand": r["hand"], "cut": r["act_name"], "best": r["best_names"], "turn": r["turn"],
+                                 "uk": r["uk"], "uk_best": r["uk_best"], "class": c,
+                                 "why": [n for k, n in VALUE + SHAPE if r.get(k)]})
 
         # 受け入れ最大でなかった場面の理由（重なりあり）
         if not r["is_best"]:
@@ -119,7 +167,8 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--out", type=Path, default=ROOT / "out" / "tile_efficiency")
     args = ap.parse_args(argv)
-    groups, dev = collect(args.out / "decisions.jsonl.gz")
+    examples = []
+    groups, dev = collect(args.out / "decisions.jsonl.gz", examples)
     res = {f"{a}|{b}": {m: r.result() for m, r in ms.items()} for (a, b), ms in groups.items()}
     devres = {f"{a}|{b}": {m: r.result() for m, r in ms.items()} for (a, b), ms in dev.items()}
     (args.out / "results.json").write_text(json.dumps({"groups": res, "deviations": devres}, ensure_ascii=False,
@@ -142,6 +191,14 @@ def main(argv=None):
     for (tier, defend), ms in sorted(dev.items()):
         for m, x in ms.items():
             lines.append(f"| {tier}・{defend} | {m} | {fmt(x.result())} (n={x.result()['n']}) |")
+    if examples:
+        import random
+        random.Random(0).shuffle(examples)
+        lines += ["", "上位ボットが立直のない場面で受け入れ最大を外した例（無作為に15）", "",
+                  "| 手牌（14枚） | 巡目 | 切った牌 | 受け入れ最大の牌 | 受け入れ | 分類 | 当たった理由 |", "|---|---|---|---|---|---|---|"]
+        for x in examples[:15]:
+            lines.append(f"| {x['hand']} | {x['turn']} | {x['cut']} | {' '.join(x['best'])} | {x['uk']}/{x['uk_best']} | "
+                         f"{x['class']} | {'、'.join(x['why']) or '-'} |")
     (args.out / "results.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     print("\n".join(lines))
 
