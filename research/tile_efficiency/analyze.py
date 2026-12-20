@@ -18,6 +18,7 @@ import json
 import os
 import random
 import sys
+import threading
 import time
 from collections import defaultdict
 from multiprocessing import Pool
@@ -82,7 +83,7 @@ def parse_meta(blob):
 
 
 def _work(args):
-    game_id, events, seed, p2, p3, reasons = args
+    game_id, events, seed, p2, p3, reasons, no_depth2 = args
     rng = random.Random(seed)
 
     def depth2(seat, ky, rec):
@@ -91,13 +92,33 @@ def _work(args):
             return (not rec["is_best"] and rec["others_riichi"] == 0) or (s == 1 and rng.random() < 0.2)
         return s == 1 or (s == 2 and rng.random() < p2) or (s >= 3 and rng.random() < p3)
 
-    recs, bad = [], 0
+    recs = []
     try:
-        for r in decisions(events, depth2=depth2, game_id=game_id):
+        for r in decisions(events, depth2=None if no_depth2 else depth2, game_id=game_id):
             recs.append(r)
     except Exception as e:  # 読めない対局は飛ばして数える
-        return game_id, [], repr(e)[:200]
-    return game_id, recs, bad
+        return game_id, [], repr(e)[:200], []
+    return game_id, recs, None, kyoku_outcomes(events)
+
+
+def kyoku_outcomes(events):
+    """局ごとに、立直した席（宣言した巡目）と和了（誰が・誰から）を返す。meta.py で使う。"""
+    out, cur, turns = [], None, [0] * 4
+    for e in events:
+        t = e.get("type")
+        if t == "start_kyoku":
+            cur = {"ky": len(out), "riichi": {}, "hora": []}
+            out.append(cur)
+            turns = [0] * 4
+        elif cur is None:
+            continue
+        elif t == "dahai":
+            turns[e["actor"]] += 1
+        elif t == "reach":
+            cur["riichi"][str(e["actor"])] = turns[e["actor"]] + 1  # 宣言牌が何打目か
+        elif t == "hora":
+            cur["hora"].append([e.get("actor"), e.get("target")])
+    return out
 
 
 def main(argv=None):
@@ -110,6 +131,9 @@ def main(argv=None):
     ap.add_argument("--p2", type=float, default=0.25, help="2向聴の場面で2手先まで調べる割合")
     ap.add_argument("--p3", type=float, default=0.03, help="3向聴以上の場面で2手先まで調べる割合")
     ap.add_argument("--seed", type=int, default=20261220)
+    ap.add_argument("--no-depth2", action="store_true", help="2手先を計算しない（速い。meta.py 用に多くの対局を調べるとき）")
+    ap.add_argument("--rank-zip", action="append", default=[],
+                    help="ボットの平均順位を、この別の日の ZIP でも数える（運の影響を分けるため）")
     ap.add_argument("--reasons", action="store_true",
                     help="外れの理由を調べる設定（外れは全部2手先まで計算し、上位ボットのいる対局を先に調べる）")
     ap.add_argument("--workers", type=int, default=os.cpu_count() or 1)
@@ -164,6 +188,25 @@ def main(argv=None):
     (args.out / "bots.json").write_text(json.dumps({"bots": bots, "top": sorted(top), "min_games": args.min_games},
                                                    ensure_ascii=False, indent=1), encoding="utf-8")
     tier_of = {b["name"]: b.get("tier", "few") for b in bots}
+    if args.rank_zip:  # 別の日の平均順位（調べる対局とは別の対局なので、その対局の運が入らない）
+        other = defaultdict(lambda: [0, 0])
+        for gid, ev in iter_games(args.rank_zip):
+            if gid == "META":
+                continue
+            ranks = final_ranks(ev)
+            names = ev[0].get("names")
+            if ranks and isinstance(names, list) and len(names) == 4:
+                for n, r in zip(names, ranks):
+                    other[str(n)][0] += 1
+                    other[str(n)][1] += r
+        for b in bots:
+            o = other.get(b["name"])
+            b["other_day_games"] = o[0] if o else 0
+            b["other_day_avg_rank"] = o[1] / o[0] if o else None
+        print(f"別の日の平均順位: {sum(1 for b in bots if b.get('other_day_games', 0) >= args.min_games)} 体が"
+              f"{args.min_games}局以上")
+        (args.out / "bots.json").write_text(json.dumps({"bots": bots, "top": sorted(top), "min_games": args.min_games},
+                                                       ensure_ascii=False, indent=1), encoding="utf-8")
 
     # 2. 無作為に選んだ対局の打牌を調べる
     rng = random.Random(args.seed)
@@ -174,24 +217,41 @@ def main(argv=None):
     order = {g: i for i, g in enumerate(pick[:args.games])}
     pick = set(order)
 
+    # Pool は渡した対局を先にどんどん読み込むので、同時に抱える対局の数を絞る（メモリを使いすぎないように）
+    slots = threading.Semaphore(args.workers * 4)
+    stop = threading.Event()
+
     def jobs():  # ZIP の中の順ではなく、選んだ順に調べる（時間切れでも上位の対局が先に入るように）
         chosen = {}
         for gid, ev in iter_games(args.zip):
             if gid in pick:
+                if not args.reasons:  # 無作為に選んだときは ZIP の順のままでよい（全部をメモリに持たない）
+                    slots.acquire()
+                    if stop.is_set():
+                        return
+                    yield gid, ev, rng.randrange(1 << 30), args.p2, args.p3, args.reasons, args.no_depth2
+                    continue
                 chosen[gid] = ev
         for gid in sorted(chosen, key=order.get):
-            yield gid, chosen.pop(gid), rng.randrange(1 << 30), args.p2, args.p3, args.reasons
+            slots.acquire()
+            if stop.is_set():
+                return
+            yield gid, chosen.pop(gid), rng.randrange(1 << 30), args.p2, args.p3, args.reasons, args.no_depth2
 
     t1 = time.time()
     n_games = n_dec = 0
     errors = []
     stopped = False
-    with gzip.open(args.out / "decisions.jsonl.gz", "wt", encoding="utf-8") as f, Pool(args.workers) as pool:
-        for gid, recs, err in pool.imap_unordered(_work, jobs(), chunksize=2):
+    with gzip.open(args.out / "decisions.jsonl.gz", "wt", encoding="utf-8") as f, \
+            gzip.open(args.out / "kyoku.jsonl.gz", "wt", encoding="utf-8") as fk, Pool(args.workers) as pool:
+        for gid, recs, err, kyokus in pool.imap_unordered(_work, jobs(), chunksize=1):
+            slots.release()
             if isinstance(err, str):
                 errors.append((gid, err))
                 continue
             names, ranks = games[gid]
+            fk.write(json.dumps({"g": gid, "names": names, "ranks": ranks, "kyoku": kyokus}, ensure_ascii=False,
+                                separators=(",", ":")) + "\n")
             for r in recs:
                 s = r["seat"]
                 r["name"] = names[s] if names else None
@@ -204,6 +264,9 @@ def main(argv=None):
                 print(f"  {n_games} 局 {n_dec} 場面  {time.time() - t1:.0f}秒", flush=True)
             if time.time() - t1 > args.minutes * 60:
                 stopped = True
+                stop.set()
+                for _ in range(args.workers * 8):
+                    slots.release()
                 pool.terminate()
                 break
     summary = {"games_total": len(games), "games_analyzed": n_games, "decisions": n_dec, "errors": errors[:20],
