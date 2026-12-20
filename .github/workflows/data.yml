@@ -1,0 +1,128 @@
+# 成績の集計と、学習用の牌譜の取得（トークンは使いません。RiichiLab の公開データだけを読みます）。
+# - 毎日 10:30（日本時間）に、shijun-bot の成績と、前日ぶんの牌譜を学習用の形にしたものを作ります。
+# - Actions の画面から手動でも動かせます。train_steps を 1 以上にすると、CPU で小さく学習して pxr と打ち比べます。
+# - 牌譜は Git には入れず、実行結果の Artifacts に7日間だけ残します（CC BY 4.0、出典は ATTRIBUTION.md）。
+name: data
+
+on:
+  schedule:
+    - cron: "30 1 * * *"   # UTC 1:30 = 日本時間 10:30（RiichiLab が前日ぶんをまとめるのは UTC 0:30 ごろ）
+  workflow_dispatch:
+    inputs:
+      days:
+        description: "取る日数（新しい順）"
+        required: true
+        default: "1"
+      train_steps:
+        description: "CPU で試しに学習する歩数（0 なら学習しない）"
+        required: true
+        default: "0"
+      eval_games:
+        description: "学習したモデルと pxr の対局数"
+        required: true
+        default: "8"
+
+permissions:
+  contents: read
+
+env:
+  BOT_ID: "918"
+
+jobs:
+  stats:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 成績の集計
+        run: |
+          python tools/bot_history.py --bot-id "$BOT_ID" --logs 50 --out out/history | tee stats.txt
+          { echo '## shijun-bot の成績'; echo '```'; cat stats.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bot-stats-${{ github.run_id }}
+          path: |
+            stats.txt
+            out/history/history.json
+            out/history/history.csv
+          retention-days: 30
+
+  dataset:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: インストール
+        run: pip install "riichienv==0.4.8"
+      - name: 牌譜の取得と変換
+        env:
+          DAYS: ${{ inputs.days || '1' }}
+        run: |
+          case "$DAYS" in (''|*[!0-9]*) echo "::error::日数は数字で指定してください"; exit 1;; esac
+          python tools/download_archives.py --list | tail -3
+          python tools/download_archives.py --days "$DAYS"
+          python tools/build_dataset.py --check 20 | tee build.txt
+          du -sh data/riichilab/archives data/riichilab/games4p | tee -a build.txt
+          echo "4人打ちの局ファイル: $(find data/riichilab/games4p -name '*.json.gz' | wc -l)" | tee -a build.txt
+          { echo '## 学習用の牌譜'; echo '```'; cat build.txt; cat data/riichilab/games4p/manifest.json; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: games4p-${{ github.run_id }}
+          path: data/riichilab/games4p
+          retention-days: 7
+          compression-level: 0   # 中身はすでに gzip なので、もう一度は圧縮しない
+
+  train-smoke:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.train_steps != '0' }}
+    needs: dataset
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 重みのキャッシュ
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pxr-mahjong
+          key: pxr-weights-v1
+      - name: インストール（CPU 用 PyTorch と pxr-mahjong）
+        run: |
+          python -m pip install --upgrade pip
+          pip install "torch>=2.15,<2.16" --index-url https://download.pytorch.org/whl/cpu
+          pip install -r requirements.txt
+          python tools/download_weights.py
+      - uses: actions/download-artifact@v4
+        with:
+          name: games4p-${{ github.run_id }}
+          path: data/riichilab/games4p
+      - name: CPU で学習
+        env:
+          STEPS: ${{ inputs.train_steps }}
+        run: |
+          case "$STEPS" in (''|*[!0-9]*) echo "::error::歩数は数字で指定してください"; exit 1;; esac
+          python -m training.train --data data/riichilab/games4p --out runs/cpu --preset small \
+            --steps "$STEPS" --batch 256 --eval-every 500 --workers 3 | tee train.txt
+      - name: pxr と打ち比べ
+        env:
+          GAMES: ${{ inputs.eval_games }}
+        run: |
+          case "$GAMES" in (''|*[!0-9]*) echo "::error::対局数は数字で指定してください"; exit 1;; esac
+          python -m training.evaluate --candidate runs/cpu/best.pt --opponent pxr --games "$GAMES" \
+            --out runs/cpu/eval.json | tee eval.txt
+          { echo '## CPU での試し学習'; echo '```'; tail -3 train.txt; tail -1 eval.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cpu-run-${{ github.run_id }}
+          path: |
+            runs/cpu
+            train.txt
+            eval.txt
+          retention-days: 14
