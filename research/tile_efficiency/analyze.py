@@ -157,7 +157,7 @@ def parse_meta(blob):
 
 
 def _work(args):
-    game_id, events, seed, p2, p3, policy = args
+    game_id, events, seed, p2, p3, policy, win_cfg = args
     if isinstance(events, tuple):  # (ZIP, ファイル名, 番号) なら、このコアで読む
         try:
             events = _load_game(*events)
@@ -174,9 +174,19 @@ def _work(args):
             return deviation
         return s == 1 or (s == 2 and rng.random() < p2) or (s >= 3 and rng.random() < p3)
 
+    win = None
+    if win_cfg is not None:  # k枚以内の和了確率（別の物差し）。2手先の抽選とは別の乱数を使い、今の結果を変えない
+        extra, max_sh, share = win_cfg
+        rng_w = random.Random(seed ^ 0x5EED)
+
+        def win(seat, ky, rec):
+            if rec["sh_before"] > max_sh or rng_w.random() >= share:
+                return None
+            return extra
+
     recs = []
     try:
-        for r in decisions(events, depth2=None if policy == "none" else depth2, game_id=game_id):
+        for r in decisions(events, depth2=None if policy == "none" else depth2, game_id=game_id, win=win):
             recs.append(r)
     except Exception as e:  # 読めない対局は飛ばして数える
         return game_id, [], repr(e)[:200], []
@@ -224,11 +234,17 @@ def main(argv=None):
                     help="2手先は、立直のない場面で受け入れ最大を外した打牌だけ計算する（外れの理由を多くの対局で調べるとき）")
     ap.add_argument("--reasons", action="store_true",
                     help="外れの理由を調べる設定（外れは全部2手先まで計算し、上位ボットのいる対局を先に調べる）")
+    ap.add_argument("--win-extra", type=int, default=None,
+                    help="k枚以内の和了確率（Li & Yan 2019）も計算する。k = 向聴数 + 1 + この値（1 なら寄り道1枚まで）")
+    ap.add_argument("--win-max-shanten", type=int, default=1,
+                    help="和了確率を計算する場面の向聴数の上限（2向聴以上は重い）")
+    ap.add_argument("--win-share", type=float, default=1.0, help="和了確率を計算する場面の割合")
     ap.add_argument("--workers", type=int, default=os.cpu_count() or 1)
     ap.add_argument("--out", type=Path, default=ROOT / "out" / "tile_efficiency")
     args = ap.parse_args(argv)
     policy = ("none" if args.no_depth2 else "reasons" if args.reasons
               else "deviations" if args.deviation_depth2 else "default")
+    win_cfg = None if args.win_extra is None else (args.win_extra, args.win_max_shanten, args.win_share)
     args.out.mkdir(parents=True, exist_ok=True)
 
     # 1. 全対局の席の名前と順位（ZIP ごとに別のコアで読む）
@@ -311,7 +327,7 @@ def main(argv=None):
             slots.acquire()
             if stop.is_set():
                 return
-            yield (gid, where[gid], rng.randrange(1 << 30), args.p2, args.p3, policy)
+            yield (gid, where[gid], rng.randrange(1 << 30), args.p2, args.p3, policy, win_cfg)
 
     t1 = time.time()
     n_games = n_dec = 0

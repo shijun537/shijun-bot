@@ -97,7 +97,7 @@ def dora_bucket(n):
     return "0枚" if n == 0 else "1枚" if n == 1 else "2枚以上"
 
 
-def collect(path, examples=None, pushfold=None, situation=None, reading=None):
+def collect(path, examples=None, pushfold=None, situation=None, reading=None, win=None):
     groups = defaultdict(lambda: defaultdict(Rate))
     dev = defaultdict(lambda: defaultdict(Rate))
     for line in gzip.open(path, "rt", encoding="utf-8"):
@@ -124,6 +124,20 @@ def collect(path, examples=None, pushfold=None, situation=None, reading=None):
             if r.get("d2"):
                 m["is_best2"].add(g, r["is_best2"])
                 m["is_best_nu"].add(g, r["is_best_nu"])
+
+        # もう1つの物差し（k枚以内の和了確率）を計算した場面: 同じ場面で2つの物差しの一致率を比べる
+        if win is not None and "wp" in r:
+            sh = sh_bucket(r["sh_before"])
+            for key in (("全部", "全部", "全部"), (r["tier"], "全部", "全部"),
+                        (r["tier"], "あり" if defend else "なし", "全部"),
+                        (r["tier"], "あり" if defend else "なし", sh)):
+                m = win[key]
+                m["受け入れ最大"].add(g, r["is_best"])
+                m["和了確率最大"].add(g, r["is_best_win"])
+                m["2つが重なる"].add(g, r["win_agree"])
+                if r["wp_best"] > 0:
+                    m["和了確率÷最大"].add(g, r["wp"] / r["wp_best"])
+                    m["受け入れ最大の和了確率÷最大"].add(g, r["wp_of_ukbest"] / r["wp_best"])
 
         # 点数状況: 立直のない場面で、局の始めの順位とオーラスかどうかごとの一致率と、外れのうち打点に寄せた割合
         if situation is not None and not defend and "place" in r and "last_kyoku" in r:
@@ -200,7 +214,8 @@ def main(argv=None):
     pushfold = defaultdict(lambda: defaultdict(Rate))
     situation = defaultdict(lambda: defaultdict(Rate))
     reading = defaultdict(lambda: defaultdict(Rate))
-    groups, dev = collect(args.out / "decisions.jsonl.gz", examples, pushfold, situation, reading)
+    win = defaultdict(lambda: defaultdict(Rate))
+    groups, dev = collect(args.out / "decisions.jsonl.gz", examples, pushfold, situation, reading, win)
     res = {f"{a}|{b}": {m: r.result() for m, r in ms.items()} for (a, b), ms in groups.items()}
     devres = {f"{a}|{b}": {m: r.result() for m, r in ms.items()} for (a, b), ms in dev.items()}
     (args.out / "results.json").write_text(json.dumps({"groups": res, "deviations": devres}, ensure_ascii=False,
@@ -249,6 +264,18 @@ def main(argv=None):
             a, d = ms["受け入れ最大"].result(), ms["当たり牌を切った"].result()
             lines.append(f"| {tier} | {sh} | {danger} | {a['n']} | {fmt(a)} | {fmt(d)} |")
         extra["reading"] = {f"{t}|{sh}|{d}": {m: x.result() for m, x in ms.items()} for (t, sh, d), ms in reading.items()}
+    if win:
+        lines += ["", "2つの物差しの比較: k枚以内の和了確率（Li & Yan 2019）を計算した場面だけで、受け入れ最大と和了確率最大の一致率を並べる",
+                  "（k = 向聴数 + 1 + 寄り道の枚数。自分のツモだけで和了形になる確率。「÷最大」はその場面の最大の和了確率に対する割合）", "",
+                  "| 強さ | 他家の立直 | 向聴数 | 場面数 | 受け入れ最大 | 和了確率最大 | 2つが重なる | 和了確率÷最大 | 受け入れ最大の和了確率÷最大 |",
+                  "|---|---|---|---:|---|---|---|---|---|"]
+        for (tier, defend, sh), ms in sorted(win.items()):
+            r = {m: x.result() for m, x in ms.items()}
+            q = lambda name: "-" if not r.get(name, {}).get("n") else f"{100 * r[name]['p']:.1f}%"  # noqa: E731
+            lines.append(f"| {tier} | {defend} | {sh} | {r['受け入れ最大']['n']} | {fmt(r['受け入れ最大'])} | "
+                         f"{fmt(r['和了確率最大'])} | {fmt(r['2つが重なる'])} | {q('和了確率÷最大')} | "
+                         f"{q('受け入れ最大の和了確率÷最大')} |")
+        extra["win"] = {f"{t}|{d}|{sh}": {m: x.result() for m, x in ms.items()} for (t, d, sh), ms in win.items()}
     if extra:
         data = json.loads((args.out / "results.json").read_text(encoding="utf-8"))
         data.update(extra)

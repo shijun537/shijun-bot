@@ -47,6 +47,10 @@ def test_small_game():
     assert r["is_best"] and r["keeps"] and r["sh_before"] == 1 and r["uk"] == 16 and r["n_best"] == 2, r
     assert r["dora_cut"] is False and r["best_has_dora"] is False
     assert final_ranks(ev) == [1, 2, 3, 4]
+    # k枚以内の和了確率（寄り道なし）: 1向聴から2枚で和了する確率。9m と 9p は受け入れも和了確率も同じ形
+    rw = list(decisions(ev, win=lambda seat, ky, rec: 0))[0]
+    assert rw["wk"] == 2 and rw["is_best_win"] and rw["win_agree"] and 0 < rw["wp"] == rw["wp_best"] < 1, rw
+    assert {k: v for k, v in rw.items() if k in r} == r
     # ドラが 9m（表示牌 8m）なら、2m を切る外れは「ドラを残した」にならない（9p を切れば両方できる）
     ev[1]["dora_marker"] = "8m"
     ev[3] = {"type": "dahai", "actor": 0, "pai": "2m", "tsumogiri": False}
@@ -125,6 +129,20 @@ def test_random_games_and_pipeline():
         assert allp["n"] == len(recs) and allp["lo"] <= allp["p"] <= allp["hi"]
         old = (out / "results.md").read_text()
         assert "受け入れ最大" in old
+        # もう1つの物差し（k枚以内の和了確率）を足しても、今の物差しの記録は1つも変わらない
+        outw = d / "outw"
+        analyze.main(["--zip", str(z), "--games", "3", "--min-games", "1", "--top", "2", "--workers", "2",
+                      "--out", str(outw), "--p2", "0.05", "--p3", "0", "--win-extra", "0"])
+        key = lambda r: (r["g"], r["seat"], r["ky"], r["turn"])  # noqa: E731
+        new_fields = {"wk", "wp", "wp_best", "is_best_win", "win_agree", "wp_of_ukbest"}
+        recsw = sorted((json.loads(x) for x in gzip.open(outw / "decisions.jsonl.gz", "rt")), key=key)
+        assert [{k: v for k, v in r.items() if k not in new_fields} for r in recsw] == sorted(recs, key=key)
+        win = [r for r in recsw if "wp" in r]
+        assert win and all(r["sh_before"] <= 1 and 0 <= r["wp"] <= r["wp_best"] <= 1 for r in win)
+        assert all(r["is_best_win"] == (r["wp_best"] > 0 and abs(r["wp"] - r["wp_best"]) < 1e-12) for r in win)
+        report.main(["--out", str(outw)])
+        assert "2つの物差しの比較" in (outw / "results.md").read_text()
+        assert "2つの物差しの比較" not in old
         out2 = d / "out2"
         analyze.main(["--zip", str(z), "--games", "2", "--min-games", "1", "--top", "2", "--workers", "2",
                       "--out", str(out2), "--reasons"])

@@ -98,10 +98,12 @@ class Kyoku:
             self.dora.append(dora_of(t))
 
 
-def decisions(events, depth2=None, game_id=""):
+def decisions(events, depth2=None, game_id="", win=None):
     """1半荘の牌譜から、打牌の場面の記録（dict）を順に返す。
 
     depth2(seat, kyoku_no, record) が True を返した場面は、2手先の受け入れと良形率も計算します（遅いので一部だけ）。
+    win(seat, kyoku_no, record) が整数 extra を返した場面は、k枚以内の和了確率
+    （k = 向聴数 + 1 + extra、Li & Yan 2019 の step-k value）も計算します。None なら計算しません。
     """
     k = None
     kyoku_no = -1
@@ -126,7 +128,7 @@ def decisions(events, depth2=None, game_id=""):
         elif t == "dahai":
             tile = mjai_to_tile(e["pai"])
             if not k.riichi[a] and not k.hidden[a]:
-                rec = _record(k, a, tile, e, kyoku_no, game_id, depth2)
+                rec = _record(k, a, tile, e, kyoku_no, game_id, depth2, win)
                 if rec is not None:
                     yield rec
             if not k.hidden[a]:
@@ -179,7 +181,7 @@ def decisions(events, depth2=None, game_id=""):
             k = None if t == "end_kyoku" else k
 
 
-def _record(k: Kyoku, seat: int, tile: int, e, kyoku_no, game_id, depth2):
+def _record(k: Kyoku, seat: int, tile: int, e, kyoku_no, game_id, depth2, win=None):
     hand = k.hands[seat]
     if sum(hand) + 3 * k.melds[seat] != 14 or min(hand) < 0 or hand[tile] <= 0:
         return None  # 牌譜を読み違えた場面は数えない（数は呼び出し側で集計）
@@ -269,7 +271,23 @@ def _record(k: Kyoku, seat: int, tile: int, e, kyoku_no, game_id, depth2):
             # 受け入れ最大の打牌の中で一番良い良形率
             gsb = [by2[b].good_shape_rate for b in best if by2[b].good_shape_rate is not None]
             rec["gs_of_best"] = max(gsb) if gsb else None
+    extra = win(seat, kyoku_no, rec) if win is not None else None
+    if extra is not None:
+        _win_fields(an, hand, tile, best, extra, rec)
     return rec
+
+
+def _win_fields(an, hand, tile, best, extra, rec):
+    """もう1つの物差し: k枚以内の和了確率が最大の牌を切ったか（受け入れ最大の物差しとは別に記録する）。"""
+    probs = an.win_probs(hand, extra)
+    w = max(probs.values())
+    best_w = {d for d, p in probs.items() if abs(p - w) < 1e-12}
+    rec["wk"] = an.win_horizon(hand, extra)
+    rec["wp"] = probs[tile]
+    rec["wp_best"] = w
+    rec["is_best_win"] = w > 0 and tile in best_w
+    rec["win_agree"] = bool(best_w & best)          # 受け入れ最大の牌と、和了確率最大の牌が重なるか
+    rec["wp_of_ukbest"] = max(probs[b] for b in best)  # 受け入れ最大の牌を切ったときの和了確率（同点なら一番良いもの）
 
 
 def _hidden_tenpai(k: Kyoku, seat: int, tile: int, best, rec):
