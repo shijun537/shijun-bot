@@ -1,0 +1,69 @@
+# 牌効率の一致率の調査（research/tile_efficiency）。RiichiLab の公開牌譜を1日ぶん取り、一部の対局の打牌を調べます。
+# - 手動で動かすか、tile-efficiency-study ブランチの research/tile_efficiency/ を変えたときに動きます。定期実行はしません。
+# - トークンは使いません。牌譜は CC BY 4.0（2026-12-13 以降）。結果は Artifacts に14日間残します。
+name: tile-efficiency
+
+on:
+  workflow_dispatch:
+    inputs:
+      games:
+        description: "調べる対局数"
+        required: true
+        default: "1000"
+      minutes:
+        description: "打牌を調べる時間の上限（分）"
+        required: true
+        default: "30"
+  push:
+    branches: [tile-efficiency-study]
+    paths:
+      - "research/tile_efficiency/**"
+      - ".github/workflows/tile-efficiency.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  study:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 70
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: インストール
+        run: pip install numpy "riichienv==0.4.8"
+      - name: テスト
+        run: python tests/test_tile_efficiency_study.py
+      - name: 牌譜の取得（いちばん新しい1日）
+        run: |
+          python tools/download_archives.py --list | tail -4
+          python tools/download_archives.py --days 1
+          python - <<'PY'
+          import zipfile, glob
+          z = sorted(glob.glob("data/riichilab/archives/*.zip"))[-1]
+          names = zipfile.ZipFile(z).namelist()
+          print(z, len(names), "files; first:", names[:5])
+          PY
+      - name: 打牌を調べる
+        env:
+          GAMES: ${{ inputs.games || '1000' }}
+          MINUTES: ${{ inputs.minutes || '30' }}
+        run: |
+          case "$GAMES$MINUTES" in (''|*[!0-9]*) echo "::error::数字で指定してください"; exit 1;; esac
+          set -o pipefail
+          python -m research.tile_efficiency.analyze --zip "$(ls data/riichilab/archives/*.zip | tail -1)" \
+            --games "$GAMES" --minutes "$MINUTES" | tee analyze.txt
+          python -m research.tile_efficiency.report | tee report.txt
+          { echo '## 牌効率の一致率'; cat out/tile_efficiency/results.md; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tile-efficiency-${{ github.run_id }}
+          path: |
+            analyze.txt
+            report.txt
+            out/tile_efficiency
+            data/riichilab/archives/ATTRIBUTION.md
+          retention-days: 14
