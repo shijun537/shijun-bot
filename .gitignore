@@ -8,3 +8,5 @@ venv/
 *.pth
 data/
 runs/
+build/
+.venv-*/
