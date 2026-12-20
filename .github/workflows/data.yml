@@ -1,7 +1,8 @@
 # 成績の集計と、学習用の牌譜の取得（トークンは使いません。RiichiLab の公開データだけを読みます）。
-# - 毎日 10:30（日本時間）に、shijun-bot の成績と、前日ぶんの牌譜を学習用の形にしたものを作ります。
+# - 毎日 10:30（日本時間）に、ランク戦のボット（ボットID 918）の成績と、前日ぶんの牌譜を学習用の形にしたものを作ります。
 # - Actions の画面から手動でも動かせます。train_steps を 1 以上にすると、CPU で小さく学習して pxr と打ち比べます。
-# - 牌譜は Git には入れず、実行結果の Artifacts に7日間だけ残します（CC BY 4.0、出典は ATTRIBUTION.md）。
+# - 牌譜は Git には入れず、実行結果の Artifacts に1日だけ残します（非公開リポジトリの保存容量 500MB に収めるため）。
+#   CC BY 4.0、出典は ATTRIBUTION.md。
 name: data
 
 on:
@@ -53,7 +54,7 @@ jobs:
         run: |
           set -o pipefail
           python tools/bot_history.py --bot-id "$BOT_ID" --logs 50 --versions docs/model_versions.csv --out out/history | tee stats.txt
-          { echo '## shijun-bot の成績'; echo '```'; cat stats.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          { echo '## ランク戦のボットの成績'; echo '```'; cat stats.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
           name: bot-stats-${{ github.run_id }}
@@ -90,7 +91,7 @@ jobs:
         with:
           name: games4p-${{ github.run_id }}
           path: data/riichilab/games4p
-          retention-days: 7
+          retention-days: 1   # 1日ぶん約90MB。容量に収めるため短くする
           compression-level: 0   # 中身はすでに gzip なので、もう一度は圧縮しない
 
   train-smoke:
