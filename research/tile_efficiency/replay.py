@@ -288,6 +288,56 @@ def _win_fields(an, hand, tile, best, extra, rec):
     rec["is_best_win"] = w > 0 and tile in best_w
     rec["win_agree"] = bool(best_w & best)          # 受け入れ最大の牌と、和了確率最大の牌が重なるか
     rec["wp_of_ukbest"] = max(probs[b] for b in best)  # 受け入れ最大の牌を切ったときの和了確率（同点なら一番良いもの）
+    # 人が数えられる形の候補（受け入れ最大から RULE_WINDOW 枚以内の打牌だけ）:
+    #   [牌, 受け入れ枚数, 和了確率, 良形の受け入れ]
+    #   良形の受け入れ = 1向聴なら「引くと良い待ち（理論枚数5枚以上）のテンパイになる有効牌」の枚数、
+    #                    テンパイなら「引いて切り替えると待ちが広がる牌」の枚数
+    opts = [o for o in an.discards(hand, depth=1) if o.shanten == rec["sh_before"]]
+    u = max(o.ukeire.total for o in opts)
+    rec["wopts"] = [[o.discard, o.ukeire.total, round(probs[o.discard], 6), _good_ukeire(an, hand, o)]
+                    for o in opts if o.ukeire.total >= u - RULE_WINDOW]
+    if not rec["win_agree"]:
+        rec["hand_w"] = counts_to_str(hand) + (f" +{rec['melds']}副露" if rec["melds"] else "")
+
+
+RULE_WINDOW = 8
+
+
+def _good_ukeire(an, hand14, opt):
+    """人が数えられる「良形の受け入れ」（上の説明）。"""
+    d = opt.discard
+    hand = list(hand14)
+    hand[d] -= 1
+    uk = opt.ukeire
+    if opt.shanten == 1:
+        _nu, gs = an._second_step(hand, uk, {d: 1})
+        return int(round((gs or 0.0) * uk.total))
+    if opt.shanten != 0:
+        return 0
+    n = 0
+    for t in range(N_TILES):
+        if hand[t] >= 4 or t in uk.tiles:
+            continue
+        left = max(0, 4 - hand[t] - an.visible[t] - (t == d))
+        if left == 0:
+            continue
+        hand[t] += 1
+        better = False
+        for d2 in range(N_TILES):
+            if hand[d2] == 0 or d2 == t:
+                continue
+            hand[d2] -= 1
+            if an.shanten(hand) == 0:
+                ex = {d: 1}
+                ex[d2] = ex.get(d2, 0) + 1
+                if an.ukeire(hand, ex, base_shanten=0).total > uk.total:
+                    better = True
+            hand[d2] += 1
+            if better:
+                break
+        hand[t] -= 1
+        n += left if better else 0
+    return n
 
 
 def _hidden_tenpai(k: Kyoku, seat: int, tile: int, best, rec):

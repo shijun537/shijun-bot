@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
-from research.tile_efficiency import analyze, meta, report  # noqa: E402
+from research.tile_efficiency import analyze, meta, report, win_rules  # noqa: E402
 from research.tile_efficiency.replay import decisions, dora_of, final_ranks  # noqa: E402
 from tileeff import analyze as tileeff_analyze  # noqa: E402
 from tileeff.tiles import parse_tiles  # noqa: E402
@@ -134,7 +134,7 @@ def test_random_games_and_pipeline():
         analyze.main(["--zip", str(z), "--games", "3", "--min-games", "1", "--top", "2", "--workers", "2",
                       "--out", str(outw), "--p2", "0.05", "--p3", "0", "--win-extra", "0"])
         key = lambda r: (r["g"], r["seat"], r["ky"], r["turn"])  # noqa: E731
-        new_fields = {"wk", "wp", "wp_best", "is_best_win", "win_agree", "wp_of_ukbest"}
+        new_fields = {"wk", "wp", "wp_best", "is_best_win", "win_agree", "wp_of_ukbest", "wopts", "hand_w"}
         recsw = sorted((json.loads(x) for x in gzip.open(outw / "decisions.jsonl.gz", "rt")), key=key)
         assert [{k: v for k, v in r.items() if k not in new_fields} for r in recsw] == sorted(recs, key=key)
         win = [r for r in recsw if "wp" in r]
@@ -143,6 +143,15 @@ def test_random_games_and_pipeline():
         report.main(["--out", str(outw)])
         assert "2つの物差しの比較" in (outw / "results.md").read_text()
         assert "2つの物差しの比較" not in old
+        assert all(any(o[0] == r["tile"] for o in r["wopts"]) or not r["keeps"] or r["uk"] < r["uk_best"] - 8
+                   for r in win)
+        win_rules.main(["--out", str(outw)])
+        wr = json.loads((outw / "win_rules.json").read_text())
+        assert wr["n_best"] in win_rules.WINDOWS and wr["view1"]
+        # 決まり: 受け入れ最大から N 枚以内で良形の受け入れが最大、同点なら受け入れが多いもの
+        assert win_rules.rule_choice([[1, 10, 0.1, 2], [2, 8, 0.2, 5], [3, 4, 0.3, 9]], 0) == {1}
+        assert win_rules.rule_choice([[1, 10, 0.1, 2], [2, 8, 0.2, 5], [3, 4, 0.3, 9]], 2) == {2}
+        assert win_rules.rule_choice([[1, 10, 0.1, 5], [2, 8, 0.2, 5]], 4) == {1}
         out2 = d / "out2"
         analyze.main(["--zip", str(z), "--games", "2", "--min-games", "1", "--top", "2", "--workers", "2",
                       "--out", str(out2), "--reasons"])

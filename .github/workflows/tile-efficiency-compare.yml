@@ -1,5 +1,6 @@
 # 牌効率の2つの物差しの比較（research/tile_efficiency）。
 # - 受け入れ最大（今の物差し）と、k枚以内の和了確率（Li & Yan 2019 の step-k value）を、同じ牌譜の同じ場面で比べます。
+# - 分かれた場面で上位ボットがどちらを選ぶか、人が使える決まりにできるかは win_rules.py で集計します。
 # - 先に、変える前のコード（BEFORE_SHA）と変えた後のコードで同じ対局を調べ、今の物差しの記録が1つも変わらないことを確かめます。
 # - このファイルを変えて push したときと、手動のときだけ動きます。定期実行はしません。トークンは使いません。
 # - 結果は Summary とログに出します。Artifacts は使いません（保存容量が少ないため）。
@@ -65,7 +66,7 @@ jobs:
         run: |
           python - <<'PY'
           import gzip, json, sys
-          new = {"wk", "wp", "wp_best", "is_best_win", "win_agree", "wp_of_ukbest"}
+          new = {"wk", "wp", "wp_best", "is_best_win", "win_agree", "wp_of_ukbest", "wopts", "hand_w"}
           def load(p):
               key = lambda r: (r["g"], r["seat"], r["ky"], r["turn"])
               return sorted((json.loads(x) for x in gzip.open(p, "rt")), key=key)
@@ -89,6 +90,8 @@ jobs:
           print("\n\n".join(text[i:].split("\n\n")[:2]))
           PY
           cat compare.md >> "$GITHUB_STEP_SUMMARY"
+          python -m research.tile_efficiency.win_rules | tee win_rules.txt
+          { echo; cat out/tile_efficiency/win_rules.md; } >> "$GITHUB_STEP_SUMMARY"
           python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
           import json
           r = json.load(open("out/tile_efficiency/run.json"))
