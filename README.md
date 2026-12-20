@@ -1,10 +1,12 @@
 # shijun-bot
 
-麻雀AIの対戦場 [RiichiLab](https://riichi.dev) の4人打ちランク戦に出ているボットです。
-打牌・鳴き・リーチ・和了の判断は、Shintaro Minami 氏の [pxr-mahjong](https://github.com/ShintaroMinami/pxr-mahjong) に任せています。
-pxr-mahjong は天鳳ルール（4人・半荘・赤あり）で学習したAIで、RiichiLab と同じルールを前提にしています。
+麻雀AIの対戦場 [RiichiLab](https://riichi.dev) の4人打ちランク戦に出ているボットと、自前の麻雀AIを育てるための道具をまとめたリポジトリです。
 
-このリポジトリにあるのは、RiichiLab のサーバーと pxr-mahjong をつなぐ部分です。
+- **自前のAI（本線）:** RiichiLab の公開牌譜の手をまねる教師あり学習から始め、打ち比べで伸びを確かめながら育てています（`training/`、[docs/TRAINING.md](docs/TRAINING.md)）。
+- **いまのランク戦の判断役:** 自前のAIが育つまでは、打牌・鳴き・リーチ・和了の判断を Shintaro Minami 氏の [pxr-mahjong](https://github.com/ShintaroMinami/pxr-mahjong) に任せています。pxr-mahjong は天鳳ルール（4人・半荘・赤あり）で学習したAIで、RiichiLab のランク戦も天鳳ルールで行われます。
+- **ホロじゃんルールでの自己対戦:** ホロじゃんのランク戦ルール（切り上げ満貫あり）に近い設定で打たせることもできます（[docs/HOLOJAN.md](docs/HOLOJAN.md)）。
+
+ランク戦で打つ部分（`bot.py`）は、次のように作っています。
 
 - 返事は必ずサーバーが示した選択肢（possible_actions）の中から選ぶので、反則（チョンボ）になりません。
 - pxr がエラーを出した、2秒以内に答えなかった、候補に無い手を返した、のどれかのときは、ツモ切り（鳴き・ロンは見送り）で返して時間切れを防ぎます。
@@ -149,6 +151,12 @@ python tools/build_dataset.py --check 20                    # 4人打ちだけ�
 自前の AI の学習（牌譜の手をまねる教師あり学習）と、打ち比べ（簡単なルールのボット・旧版の自分・pxr）の仕組みは `training/` にあります。pxr-mahjong なしで Windows のまま動きます。GPU での動かし方は [docs/TRAINING.md](docs/TRAINING.md) を見てください。
 `.github/workflows/data.yml` が毎日、成績と学習用の牌譜を Actions の Artifacts に作ります。
 
+## ホロじゃんルールで打たせる（自己対戦用）
+
+`training/holojan.py` の `make_env()` で、ホロじゃんのランク戦ルールに近い設定の対局を作れます。
+切り上げ満貫は riichienv に設定が無いため、`tools/build_riichienv_kiriage.py` で差分を当てた版を作って入れます。
+入れる仮想環境はランク戦用と分けてください。手順と、まだ違う点は [docs/HOLOJAN.md](docs/HOLOJAN.md) にあります。
+
 ## オプション
 
 | オプション | 意味 |
@@ -182,7 +190,14 @@ python tools/build_dataset.py --check 20                    # 4人打ちだけ�
 - `bot.py`: RiichiLab との通信と、時間切れ・エラー時のツモ切りへの切り替え
 - `pxr_agent.py`: pxr-mahjong の呼び出し。対局のイベントを記録し、pxr が途中で失敗しても記録から立て直します
 - `tools/download_weights.py`: 重みの取得
+- `tools/bot_history.py`・`tools/download_archives.py`・`tools/build_dataset.py`: 成績の集計、牌譜の取得、学習データの準備
+- `tools/build_riichienv_kiriage.py`・`patches/`: 切り上げ満貫の riichienv を作る（ホロじゃん用）
+- `training/`: 自前のAIの学習・評価と、ホロじゃん設定（`holojan.py`）
+- `docs/TRAINING.md`・`docs/HOLOJAN.md`: 学習の手順と、ホロじゃんルールでの自己対戦の手順
 - `tests/mock_server.py`: 手元で試すための模擬サーバー
 - `tests/test_recovery.py`: pxr が途中で失敗しても、立て直したあとに同じ手を選ぶかを確かめるテスト
+- `tests/test_tools.py`・`tests/test_training.py`・`tests/test_holojan.py`: 道具・学習・ホロじゃん設定のテスト
 - `.github/workflows/ranked.yml`: GitHub Actions でランク戦を打つ設定
 - `.github/workflows/test.yml`: プルリクエストごとの模擬対局テスト
+- `.github/workflows/data.yml`・`eval.yml`: 毎日の成績と牌譜づくり、学習済みモデルの打ち比べ
+- `.github/workflows/riichienv-kiriage.yml`: 切り上げ満貫の riichienv が Linux と Windows で作れるかの確認

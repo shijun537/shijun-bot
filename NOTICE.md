@@ -27,6 +27,14 @@ bot.py の初回起動のときに、配布元（pxr-mahjong の GitHub Releases
 - lisbun/lisjong-arena（MIT）の docs/riichilab-self-history.md: RiichiLab の対局履歴 API と牌譜の URL の形を知るために読みました。コードは写していません。
 - smly/RiichiEnv（Apache-2.0）: 牌譜の再生（MjaiReplay）を pip で入る riichienv パッケージから使います。
 
+## patches/ と、切り上げ満貫の riichienv
+
+- `patches/riichienv-0.4.12-kiriage-mangan.patch` は、RiichiEnv（https://github.com/smly/RiichiEnv 、Apache-2.0）の
+  `riichienv-core/src/score.rs` と `riichienv-core/src/tests.rs` を書き換える差分です（30符4翻・60符3翻を満貫にする）。
+- `tools/build_riichienv_kiriage.py` で作る riichienv は、この差分を当てた改変版で、版名に `+kiriage` を付けます。
+- 改変版の wheel を人に配るときは、Apache-2.0 の条件に従い、ライセンス文（http://www.apache.org/licenses/LICENSE-2.0）を付け、
+  RiichiEnv を書き換えたことを明記してください。
+
 ## このリポジトリのコード
 
 bot.py、pxr_agent.py、training/、tests/、tools/、docs/、.github/ は shijun-bot のために書いたコードで、pxr-mahjong のコードは含みません。
