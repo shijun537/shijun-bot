@@ -83,6 +83,13 @@ class Kyoku:
         self.bakaze = WINDS.get(e.get("bakaze", "E"), 27)
         oya = e.get("oya", 0)
         self.jikaze = [27 + (s - oya) % 4 for s in range(4)]
+        # 局の始めの順位（点数が同じなら席の番号が小さい方が上。final_ranks と同じ決め方）
+        sc = e.get("scores")
+        self.place = None
+        if isinstance(sc, list) and len(sc) == 4:
+            order = sorted(range(4), key=lambda x: (-sc[x], x))
+            self.place = [order.index(x) + 1 for x in range(4)]
+        self.round = f"{e.get('bakaze', 'E')}{e.get('kyoku', 1)}"
 
     def _add_dora(self, marker):
         if marker:
@@ -207,6 +214,11 @@ def _record(k: Kyoku, seat: int, tile: int, e, kyoku_no, game_id, depth2):
         "best_yakuhai_pair": any(b in yakuhai and hand[b] >= 2 for b in best),
         "honor": tile >= 27,
     }
+    if k.place:
+        rec["place"] = k.place[seat]
+    rec["round"] = k.round
+    if not others_riichi:
+        _hidden_tenpai(k, seat, tile, best, rec)
     if others_riichi:
         # 手の打点の目安: 手牌と副露にあるドラ・赤5の枚数（打牌の前、14枚で数える）
         rec["n_dora"] = (sum(hand[d] for d in k.dora) + sum(k.meld_tiles[seat].count(d) for d in k.dora)
@@ -258,6 +270,34 @@ def _record(k: Kyoku, seat: int, tile: int, e, kyoku_no, game_id, depth2):
             gsb = [by2[b].good_shape_rate for b in best if by2[b].good_shape_rate is not None]
             rec["gs_of_best"] = max(gsb) if gsb else None
     return rec
+
+
+def _hidden_tenpai(k: Kyoku, seat: int, tile: int, best, rec):
+    """立直していない相手が実はテンパイ（ダマ・副露）か。牌譜には全員の手牌があるので、本当の状態が分かる。
+
+    フリテン（待ちが自分の河にある）の相手は、ロンできないので数えない。役があるかは見ていない。
+    """
+    waits = set()
+    n = 0
+    for s in range(4):
+        if s == seat or k.hidden[s] or k.riichi[s] or k.declaring[s]:
+            continue
+        h = k.hands[s]
+        if sum(h) + 3 * k.melds[s] != 13 or min(h) < 0:
+            continue
+        an = Analyzer(k.melds[s])
+        if an.shanten(h) != 0:
+            continue
+        w = set(an.ukeire(h).tiles)
+        if not w or w & k.river[s]:
+            continue
+        n += 1
+        waits |= w
+    rec["dama_tenpai"] = n
+    if n:
+        rec["act_danger"] = tile in waits
+        rec["best_danger"] = all(b in waits for b in best)       # 受け入れ最大の牌がどれも当たり牌
+        rec["best_any_danger"] = any(b in waits for b in best)
 
 
 def _value_reasons(k: Kyoku, seat: int, tile: int, e, hand, best, rec):
