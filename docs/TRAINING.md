@@ -177,6 +177,29 @@ WSL2 の Ubuntu でも同じ手順で動きます（仮想環境は `python3 -m 
 - ランク戦で使うモデルを切り替えたら、`docs/model_versions.csv` に切り替えた時刻と名前を1行足します。毎日の data ワークフローが版ごとに分けて集計します。
 - pxr を物差しにしたいときは、今まで通り `--opponent pxr` も使えます（pxr-mahjong が入った環境で）。
 
+### 順位と収支も一緒に予測させる（--aux）
+
+`--aux` を付けると、打つ手に加えて「その席の最終順位（1〜4位）」と「その局の収支（点）」も一緒に予測させます。
+囲碁の KataGo が「最後の陣地と点差」を一緒に予測させて学習を速めたのと同じ考え方で、予測そのものは打ち方には使いません。
+後で自己対戦の強化学習をするときの「局面の見込み」の土台にもなります。
+
+```
+python -m training.train --data data/riichilab/games4p --out runs/v2aux --preset gpu --device cuda `
+    --steps 200000 --batch 1024 --workers 6 --eval-every 2000 --aux
+```
+
+- 損失の重みは `--aux-rank-weight`（初期値 0.5）と `--aux-delta-weight`（初期値 0.5、収支は1万点を1として測る）で変えられます。まだ調整していない値です。
+- `log.jsonl` に `valid_rank_acc`（順位の正解率）と `valid_delta_mae`（収支の平均誤差、点）が増えます。`train_loss` と `valid_loss` は手の損失だけなので、`--aux` の有無で比べられます。
+- `--init` に `--aux` なしで学んだチェックポイントを渡すと、予測の頭を足してから続きを学びます。
+- `--aux-loss hlgauss` を付けると、収支を1つの値として当てる（回帰）代わりに、2,500点きざみの目盛りごとの確率として当てます（HL-Gauss。"Stop Regressing", ICML 2024）。
+  目盛りは ±30万点まであり、1局で動く点はこの範囲に収まるので、答えを丸めたり切り捨てたりはしません。予測値は確率で重みを付けた平均です。
+  回帰で学んだチェックポイントを `--aux-loss hlgauss` で続けることはできません（逆も同じ）。
+- 足す前と後を比べるときは、`--aux` 以外（牌譜・`--steps`・`--seed`）をそろえ、同じ配牌（`training.evaluate` の `--seed`）で打たせます。
+
+GitHub Actions では、data ワークフローを手動で動かすときに `compare_aux` に印を付けると、同じ牌譜・歩数・シードで足す前と後を学習し、
+ルールの相手・旧版のモデル（`reference_run` に data の実行ID）・お互いと打たせ、Summary に表を出します（`tools/compare_report.py`）。
+`compare_variants` で比べる版を2つか3つ選べます（`base,aux` が初期値。`base,aux,aux-hlgauss` なら、予測なしと回帰、回帰と HL-Gauss を隣どうしで比べます）。
+
 ### pxr の重みから続きを学ばない理由
 
 pxr-mahjong の学習用コードと学習用の入力の作り方は公開されていません。pxr のモデルは、局の最初からのイベントを順に読む独自の入力（Rust の部品で作る）を使うので、
