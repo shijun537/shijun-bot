@@ -136,6 +136,16 @@ Actions の画面から、試合数を決めて手動で動かすこともでき
 
 `.github/workflows/test.yml` は、プルリクエストのたびに模擬サーバーで反則が出ないかを確かめます（トークンは使いません）。
 
+## 成績の確認と学習データ（tools/）
+
+トークン不要で、RiichiLab の公開データから成績を集計したり、学習用の牌譜を取ったりできます。詳しくは [docs/TRAINING.md](docs/TRAINING.md) を見てください。
+
+```
+python tools/bot_history.py --bot-id <ボットID> --logs 50   # 順位・和了率・放銃率など
+python tools/download_archives.py --days 1                  # 1日ぶんの牌譜（約90MB、CC BY 4.0）
+python tools/build_dataset.py --check 20                    # 4人打ちだけを学習に使える形にする
+```
+
 ## オプション
 
 | オプション | 意味 |
