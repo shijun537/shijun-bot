@@ -4,7 +4,8 @@
   python tools/download_archives.py --days 1          いちばん新しい1日ぶんを取る（約90MB）
   python tools/download_archives.py --date 2026-12-15 --date 2026-12-16
 
-保存先は data/riichilab/archives/（Git に入りません）。取ったあと、大きさと SHA-256 を一覧と照らし合わせます。
+保存先は data/riichilab/archives/（Git に入りません）。--out か、環境変数 MAHJONG_LOGS_DIR で別の場所
+（たとえば F:\\mahjong-logs）にできます。取ったあと、大きさと SHA-256 を一覧と照らし合わせます。
 1日ぶんは 4人打ち約1.3万局・3人打ち約0.9万局、ZIP で約80〜90MB です（2026-12-20 時点の一覧）。
 続けて tools/build_dataset.py で4人打ちだけを取り出し、学習に使う形にします。
 
@@ -20,7 +21,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from riichilab_data import ARCHIVE_INDEX, ARCHIVES, ATTRIBUTION, CC_BY_SINCE, fetch, write_atomic  # noqa: E402
+from riichilab_data import (  # noqa: E402
+    ARCHIVE_INDEX, ARCHIVES, ATTRIBUTION, CC_BY_SINCE, default_archives_dir, fetch, write_atomic,
+)
 
 
 def load_index(get=fetch):
@@ -73,7 +76,8 @@ def main(argv=None):
     ap.add_argument("--list", action="store_true", help="一覧を見るだけ")
     ap.add_argument("--days", type=int, default=0, help="新しい順にこの日数ぶんを取る")
     ap.add_argument("--date", action="append", default=[], help="この日（YYYY-MM-DD、UTC）を取る。何度でも指定可")
-    ap.add_argument("--out", type=Path, help="保存先（初期値 data/riichilab/archives）")
+    ap.add_argument("--out", type=Path,
+                    help="保存先（初期値は環境変数 MAHJONG_LOGS_DIR、無ければ data/riichilab/archives）")
     args = ap.parse_args(argv)
 
     entries = load_index()
@@ -96,7 +100,7 @@ def main(argv=None):
         if by_date[d] not in want:
             want.append(by_date[d])
 
-    out = args.out or Path(__file__).resolve().parents[1] / "data" / "riichilab" / "archives"
+    out = args.out or default_archives_dir()
     out.mkdir(parents=True, exist_ok=True)
     write_atomic(out / "ATTRIBUTION.md", ATTRIBUTION.format(changes="なし（公開されたままの ZIP）"))
     for e in want:
