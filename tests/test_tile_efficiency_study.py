@@ -1,0 +1,91 @@
+"""research/tile_efficiency（牌効率の一致率の調査）のテスト。riichienv で作ったランダムな対局を使います。
+
+  python tests/test_tile_efficiency_study.py
+"""
+
+import gzip
+import json
+import sys
+import tempfile
+import zipfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "tests"))
+
+from research.tile_efficiency import analyze, report  # noqa: E402
+from research.tile_efficiency.replay import decisions, dora_of, final_ranks  # noqa: E402
+from tileeff import analyze as tileeff_analyze  # noqa: E402
+from tileeff.tiles import parse_tiles  # noqa: E402
+
+
+def test_dora():
+    m = {t: dora_of(t) for t in range(34)}
+    assert m[8] == 0 and m[0] == 1 and m[17] == 9 and m[26] == 18
+    assert m[30] == 27 and m[27] == 28 and m[33] == 31 and m[31] == 32
+    print("ドラ表示牌: OK")
+
+
+def test_small_game():
+    """手で書いた1局。最初の打牌は 9m か 9p が受け入れ最大、1z を切ると向聴数が落ちる。"""
+    hand = "239m459p123678s11z"
+    tehai = ["2m", "3m", "9m", "4p", "5p", "9p", "1s", "2s", "3s", "6s", "7s", "8s", "E"]
+    other = ["?"] * 13
+    ev = [{"type": "start_game", "names": ["a", "b", "c", "d"]},
+          {"type": "start_kyoku", "bakaze": "E", "kyoku": 1, "honba": 0, "kyotaku": 0, "oya": 0, "dora_marker": "1s",
+           "scores": [25000] * 4, "tehais": [tehai, other, other, other]},
+          {"type": "tsumo", "actor": 0, "pai": "E"},
+          {"type": "dahai", "actor": 0, "pai": "9m", "tsumogiri": False},
+          {"type": "tsumo", "actor": 1, "pai": "?"},
+          {"type": "dahai", "actor": 1, "pai": "1m", "tsumogiri": True},
+          {"type": "ryukyoku", "deltas": [3000, -1000, -1000, -1000]},
+          {"type": "end_kyoku"}, {"type": "end_game"}]
+    recs = list(decisions(ev))
+    assert len(recs) == 1, recs  # 手牌の見えない席は数えない
+    r = recs[0]
+    assert r["is_best"] and r["keeps"] and r["sh_before"] == 1 and r["uk"] == 16 and r["n_best"] == 2, r
+    assert r["dora_cut"] is False and r["best_has_dora"] is False
+    assert final_ranks(ev) == [1, 2, 3, 4]
+    ref = tileeff_analyze([parse_tiles(hand).count(t) for t in range(34)])
+    assert ref[0].ukeire.total == 16
+    print("手で書いた1局: OK")
+
+
+def test_random_games_and_pipeline():
+    from test_tools import random_game_events
+    games = [random_game_events(s) for s in range(4)]
+    for i, ev in enumerate(games):
+        ev[0]["names"] = [f"bot{(i + s) % 5}" for s in range(4)]
+        n_dahai = sum(1 for e in ev if e["type"] == "dahai")
+        n_rec = sum(1 for _ in decisions(ev))
+        assert 0 < n_rec <= n_dahai, (n_rec, n_dahai)
+    with tempfile.TemporaryDirectory() as d:
+        d = Path(d)
+        z = d / "2026-12-19.zip"
+        with zipfile.ZipFile(z, "w") as f:
+            for i, ev in enumerate(games):
+                body = "".join(json.dumps(e) + "\n" for e in ev).encode()
+                f.writestr(f"logs/g{i}.jsonl.gz", gzip.compress(body))
+        out = d / "out"
+        analyze.main(["--zip", str(z), "--games", "3", "--min-games", "1", "--top", "2", "--workers", "2",
+                      "--out", str(out), "--p2", "0.05", "--p3", "0"])
+        run = json.loads((out / "run.json").read_text())
+        assert run["games_total"] == 4 and run["games_analyzed"] == 3 and run["n_errors"] == 0, run
+        recs = [json.loads(x) for x in gzip.open(out / "decisions.jsonl.gz", "rt")]
+        assert len(recs) == run["decisions"] > 0
+        assert {r["tier"] for r in recs} <= {"top", "other"} and all(r["name"] for r in recs)
+        report.main(["--out", str(out)])
+        res = json.loads((out / "results.json").read_text())
+        allp = res["groups"]["全体|全部"]["is_best"]
+        assert allp["n"] == len(recs) and allp["lo"] <= allp["p"] <= allp["hi"]
+        old = (out / "results.md").read_text()
+        assert "受け入れ最大" in old
+    print("ランダムな対局で一通り: OK")
+
+
+if __name__ == "__main__":
+    test_dora()
+    test_small_game()
+    test_random_games_and_pipeline()
+    print("すべて OK")
