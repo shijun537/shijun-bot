@@ -3,15 +3,15 @@
 自前の麻雀AI（4人打ちの立直麻雀）を育てるためのリポジトリです。
 麻雀AIの対戦場 [RiichiLab](https://riichi.dev) のランク戦に出しているボット「shijun-oshijong-ai」（ボットID 918、2026-12-20 に shijun-bot から改名）も、ここから動かしています。
 
-## いまの形（2026年12月20日）
+## いまの形（2026年12月21日）
 
 | 部分 | いまの状態 |
 |---|---|
-| 自前のAI（本線） | RiichiLab の公開牌譜（2026-12-13 以降、CC BY 4.0）の手をまねる教師あり学習（`training/`）。最終順位と局の収支も一緒に予測させる学習を、プルリクエスト #9 で試しています |
+| 自前のAI（本線） | RiichiLab の公開牌譜（2026-12-13 以降、CC BY 4.0）の手をまねる教師あり学習（`training/`）。最終順位と局の収支も一緒に予測させる学習（`--aux`）も選べます |
 | 学習する場所 | 手元の Windows PC と GPU（RTX 4060 など）。GitHub Actions でも CPU で小さく試せます |
-| 強さの測り方 | 簡単なルールのボット・ツモ切り・ひとつ前の自分・pxr-mahjong と打ち比べます。ランク戦の成績は、モデルの版ごとに分けて集計します |
+| 強さの測り方 | 簡単なルールのボット・ツモ切り・ひとつ前の自分・pxr-mahjong と打ち比べます。同じ牌山で席を回し、運の分を補正する打ち比べ（[docs/DUPLICATE.md](docs/DUPLICATE.md)）で、少ない半荘数でも差を見分けます。ランク戦の成績は、モデルの版ごとに分けて集計します |
 | ランク戦のボット shijun-oshijong-ai | 判断はまだ pxr-mahjong（Shintaro Minami 氏、重みは CC BY-NC 4.0）に任せています。ルールは天鳳ルール（4人・東南戦・赤あり）です。自前のAIが育ったら切り替えます |
-| 自己対戦 | ホロじゃんのランク戦ルール（切り上げ満貫あり）に近い対局環境で打たせられます（[docs/HOLOJAN.md](docs/HOLOJAN.md)）。ランク戦のボットは天鳳ルールのままです |
+| 自己対戦 | 牌譜で学んだモデルを、自分どうしで打たせる強化学習（PPO）で鍛えます（`selfplay/`、[docs/SELFPLAY.md](docs/SELFPLAY.md)）。ルールは天鳳ルールか、ホロじゃんのランク戦ルール（切り上げ満貫あり）に近い設定を選べます（[docs/HOLOJAN.md](docs/HOLOJAN.md)）。ランク戦のボットは天鳳ルールのままです |
 | 毎日の自動実行 | GitHub Actions が毎日 10:30（日本時間）に、ランク戦のボットの成績と前日ぶんの牌譜を作ります |
 | ランク戦の実行 | 手元の Windows PC のタスクスケジューラで、決まった時刻に打ちます。GitHub Actions からは手動で打てます |
 
@@ -48,18 +48,21 @@ python tools/bot_history.py --bot-id 918 --versions docs/model_versions.csv   # 
 | eval | 手動 | data の試し学習で作ったモデルを、ルールのボット・ツモ切り・pxr・旧版と打ち比べます |
 | ranked | 手動 | ランク戦を打ちます。トークンはリポジトリの Secrets（`RIICHILAB_TOKEN`）からだけ読みます |
 | test | プルリクエストと main への push | 道具と学習のテストと、模擬サーバーでボットに反則が出ないかを確かめます（トークン不要） |
+| duplicate | 同じ牌山での打ち比べを変えたプルリクエストと main への push | 同じ牌山で席を回す打ち比べのテストをします |
 | riichienv-kiriage | 切り上げ満貫の差分を変えたプルリクエストと手動 | 差分を当てた riichienv を Linux と Windows で作れるかを確かめます |
 
 非公開リポジトリの無料の実行時間と保存容量（500MB）に収まるよう、ランク戦は自動では動かさず、牌譜は1日だけ残しています。
 
 ## フォルダの中身
 
-- `training/`: 自前のAIのモデル・学習・打ち比べ
+- `training/`: 自前のAIのモデル・学習・打ち比べ（同じ牌山で席を回す打ち比べ、ホロじゃん設定も）
+- `selfplay/`: 自己対戦（PPO）で鍛える仕組み
+- `tileeff/`: 牌効率の計算（向聴数・受け入れ枚数・2手先の受け入れ）
 - `tools/`: 牌譜の取得と変換、成績の集計、pxr の重みの取得、Windows のタスク登録、切り上げ満貫の riichienv を作る
 - `patches/`: riichienv に当てる切り上げ満貫の差分（ホロじゃん用）
 - `bot.py`・`pxr_agent.py`: ランク戦のボット
 - `tests/`: テストと、ボットを試す模擬サーバー
-- `docs/`: 学習の手順（TRAINING.md）、ボットの動かし方（BOT.md）、ホロじゃんルールでの自己対戦（HOLOJAN.md）、使ったモデルの記録（model_versions.csv）
+- `docs/`: 学習の手順（TRAINING.md）、自己対戦（SELFPLAY.md）、同じ牌山での打ち比べ（DUPLICATE.md）、ボットの動かし方（BOT.md）、ホロじゃんルールでの自己対戦（HOLOJAN.md）、使ったモデルの記録（model_versions.csv）
 
 ## データとライセンス
 
