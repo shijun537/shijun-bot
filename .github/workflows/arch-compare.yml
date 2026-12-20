@@ -5,7 +5,7 @@
 # 動かし方:
 #   - Actions の画面から手動で（このファイルが main に入ったあと）
 #   - arch-compare/ で始まるブランチに push したとき（main に入る前に試すため。値は下の初期値）
-# 定時の実行はありません。
+# 定時の実行はありません。Artifacts には何も残さず（保存の容量を使わない）、結果は実行の Summary とログに出します。
 name: arch-compare
 
 on:
@@ -41,9 +41,15 @@ env:
   REF_RUN: ${{ inputs.reference_run || '50630924925' }}
 
 jobs:
-  dataset:
+  # conv: 今の型を学習し、ルールの相手・v1 と打つ
+  # pxr:  pxr 型と（お互いの対局用に）今の型を同じ設定で学習し、ルールの相手・v1・今の型と打つ
+  compare:
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [conv, pxr]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -54,132 +60,51 @@ jobs:
           for v in "$DAYS" "$STEPS" "$GAMES" "$REF_RUN"; do
             case "$v" in (''|*[!0-9]*) echo "::error::日数・歩数・対局数・実行IDは数字で指定してください"; exit 1;; esac
           done
-      - name: インストール
-        run: pip install "riichienv==0.4.8"
-      - name: 牌譜の取得と変換
-        run: |
-          set -o pipefail
-          python tools/download_archives.py --days "$DAYS"
-          python tools/build_dataset.py | tail -5
-          echo "4人打ちの局ファイル: $(find data/riichilab/games4p -name '*.json.gz' | wc -l)"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: arch-games4p-${{ github.run_id }}
-          path: data/riichilab/games4p
-          retention-days: 3
-          compression-level: 0
-
-  train:
-    needs: dataset
-    runs-on: ubuntu-24.04
-    timeout-minutes: 300
-    strategy:
-      fail-fast: false
-      matrix:
-        arch: [conv, pxr]
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
       - name: インストール（CPU 用 PyTorch と riichienv）
         run: |
           python -m pip install --upgrade pip
           pip install "torch>=2.15,<2.16" --index-url https://download.pytorch.org/whl/cpu
           pip install -r requirements-train.txt
-      - uses: actions/download-artifact@v4
-        with:
-          name: arch-games4p-${{ github.run_id }}
-          path: data/riichilab/games4p
-      - name: 学習（${{ matrix.arch }}）
+      - name: 牌譜の取得と変換
         run: |
           set -o pipefail
-          python -m training.train --data data/riichilab/games4p --out "runs/${{ matrix.arch }}" \
-            --arch "${{ matrix.arch }}" --preset small --steps "$STEPS" --batch 256 --eval-every 250 \
-            --eval-batches 50 --workers 2 --seed 0 | tee "runs-${{ matrix.arch }}.txt"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: arch-run-${{ matrix.arch }}-${{ github.run_id }}
-          path: runs/${{ matrix.arch }}
-          retention-days: 14
-
-  eval:
-    needs: train
-    runs-on: ubuntu-24.04
-    timeout-minutes: 240
-    strategy:
-      fail-fast: false
-      matrix:
-        pair: ["conv-vs-rule", "pxr-vs-rule", "conv-vs-ref", "pxr-vs-ref", "pxr-vs-conv"]
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - name: インストール
-        run: |
-          python -m pip install --upgrade pip
-          pip install "torch>=2.15,<2.16" --index-url https://download.pytorch.org/whl/cpu
-          pip install -r requirements-train.txt
+          python tools/download_archives.py --days "$DAYS"
+          python tools/build_dataset.py | tail -5
+          rm -rf data/riichilab/archives
+          echo "4人打ちの局ファイル: $(find data/riichilab/games4p -name '*.json.gz' | wc -l)"
       - uses: actions/download-artifact@v4
-        with:
-          pattern: arch-run-*-${{ github.run_id }}
-          path: dl
-      - uses: actions/download-artifact@v4
-        if: ${{ endsWith(matrix.pair, '-ref') }}
         with:
           name: cpu-run-${{ env.REF_RUN }}
           path: ref
           run-id: ${{ env.REF_RUN }}
           github-token: ${{ github.token }}
-      - name: 打ち比べ（${{ matrix.pair }}）
+      - name: 学習（両方の型で同じ牌譜・歩数・シード）
         env:
-          PAIR: ${{ matrix.pair }}
+          ARCH: ${{ matrix.arch }}
         run: |
           set -o pipefail
-          model() { case "$1" in (rule) echo rule;; (ref) echo ref/runs/cpu/best.pt;; (*) echo "dl/arch-run-$1-${{ github.run_id }}/best.pt";; esac; }
-          cand="${PAIR%%-vs-*}"; opp="${PAIR##*-vs-}"
+          archs=conv; [ "$ARCH" = pxr ] && archs="conv pxr"
+          for a in $archs; do
+            python -m training.train --data data/riichilab/games4p --out "runs/$a" --arch "$a" --preset small \
+              --steps "$STEPS" --batch 256 --eval-every 250 --eval-batches 50 --workers 2 --seed 0 | grep -v "^読めなかった"
+          done
+      - name: 打ち比べ（同じ番号の対局は同じ配牌）
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -o pipefail
           mkdir -p evals
-          python -m training.evaluate --candidate "$(model "$cand")" --opponent "$(model "$opp")" \
-            --games "$GAMES" --seed 5000 --out "evals/$PAIR.json" | tail -2
-      - uses: actions/upload-artifact@v4
-        with:
-          name: arch-eval-${{ matrix.pair }}-${{ github.run_id }}
-          path: evals
-          retention-days: 30
-
-  report:
-    needs: eval
-    if: ${{ always() && needs.eval.result != 'skipped' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - name: インストール
-        run: |
-          python -m pip install --upgrade pip
-          pip install "torch>=2.15,<2.16" --index-url https://download.pytorch.org/whl/cpu
-          pip install -r requirements-train.txt
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: arch-run-*-${{ github.run_id }}
-          path: dl
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: arch-eval-*-${{ github.run_id }}
-          path: evals
-          merge-multiple: true
+          opps="rule ref"; [ "$ARCH" = pxr ] && opps="rule ref conv"
+          for o in $opps; do
+            case "$o" in (rule) opp=rule;; (ref) opp=ref/runs/cpu/best.pt;; (*) opp="runs/$o/best.pt";; esac
+            python -m training.evaluate --candidate "runs/$ARCH/best.pt" --opponent "$opp" --games "$GAMES" \
+              --seed 5000 --out "evals/$ARCH-vs-$o.json" | tail -2
+          done
       - name: まとめ
+        env:
+          ARCH: ${{ matrix.arch }}
         run: |
-          mkdir -p runs
-          for a in conv pxr; do [ -d "dl/arch-run-$a-${{ github.run_id }}" ] && cp -r "dl/arch-run-$a-${{ github.run_id }}" "runs/$a"; done
-          python tools/arch_report.py --runs runs --evals evals --speed --out report.md
+          speed=""; [ "$ARCH" = pxr ] && speed=--speed
+          python tools/arch_report.py --runs runs --evals evals $speed --out report.md
           cat report.md >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: arch-report-${{ github.run_id }}
-          path: report.md
-          retention-days: 30
+          for f in evals/*.json; do echo "== $f"; cat "$f"; done
