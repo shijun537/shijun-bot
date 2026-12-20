@@ -59,7 +59,7 @@ python tools/build_dataset.py --export-steps 1000
 ## 4. GitHub Actions で毎日まとめて動かす（data.yml）
 
 `.github/workflows/data.yml` が毎日 10:30（日本時間）に、shijun-bot（ボットID 918）の成績と、前日ぶんの学習用の牌譜を作ります。
-結果は実行結果のページの「Summary」と「Artifacts」に出ます（成績は30日、牌譜は7日で消えます）。
+結果は実行結果のページの「Summary」と「Artifacts」に出ます（成績は30日、牌譜は1日で消えます）。
 Actions の画面から「data」→「Run workflow」で手動でも動かせ、`train_steps` に 1 以上を入れると、
 その牌譜で CPU で小さく学習し、pxr と打ち比べた結果も Artifacts に残します。
 
