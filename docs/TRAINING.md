@@ -89,8 +89,33 @@ python -m training.evaluate --candidate runs/try/best.pt --opponent pxr --games 
 自前モデルの学習と評価は pxr-mahjong を使わないので、WSL2 なしで Windows のまま動きます。
 riichienv には Windows 用の配布物（wheel）があり、GitHub Actions の Windows でも試験を通しています（GPU は試せていません）。
 
+#### フォルダの置き場所（SSD と HDD を分ける）
+
+例として、リポジトリを G ドライブ（SSD）、取ってきた牌譜の ZIP を F ドライブ（HDD）に置きます。
+
+| 置くもの | 場所 | 理由 |
+|---|---|---|
+| リポジトリ（コード） | `G:\AI\Gemini\shijun-oshijong-ai` | |
+| 牌譜の ZIP（取ってきたまま） | `F:\mahjong-logs` | 大きいが、読むのは変換するときだけなので HDD でよい |
+| 学習用に変換した牌譜 | リポジトリの中の `data\riichilab\games4p` | 学習中に何度も読むので SSD に置く |
+| 学習したモデル | リポジトリの中の `runs\` | 同上 |
+| 学習したモデルの控え | `F:\mahjong-models` | SSD が壊れたときのため |
+
+`data\` と `runs\` は Git の対象外なので、コミットやプルリクエストには入りません。
+
+最初の1回だけ、PowerShell で次を実行します。サインインの画面が出たら GitHub にサインインします。
+
+```
+git clone https://github.com/shijun537/shijun-oshijong-ai.git G:\AI\Gemini\shijun-oshijong-ai
+[Environment]::SetEnvironmentVariable("MAHJONG_LOGS_DIR", "F:\mahjong-logs", "User")
+```
+
+2行目で、牌譜の ZIP の置き場所を `F:\mahjong-logs` に決めます。設定したあとは PowerShell を開き直してください。
+`tools/download_archives.py` はそこに ZIP を保存し、`tools/build_dataset.py` はそこから ZIP を読みます。
+その場だけ別の場所を使うときは、`--out`（download_archives.py）や `--archives`（build_dataset.py）で指定できます。
+
 1. Python 3.12 を python.org から入れる（インストーラーで「Add python.exe to PATH」に印を付ける）。
-2. PowerShell で、このリポジトリのフォルダに移って仮想環境を作る:
+2. PowerShell で、このリポジトリのフォルダ（`cd G:\AI\Gemini\shijun-oshijong-ai`）に移って仮想環境を作る:
 
    ```
    py -3.12 -m venv .venv-train
@@ -116,6 +141,8 @@ riichienv には Windows 用の配布物（wheel）があり、GitHub Actions �
    python tools/build_dataset.py --check 20
    ```
 
+   ZIP は `F:\mahjong-logs` に、変換した牌譜はリポジトリの中の `data\riichilab\games4p` に入ります。
+
 6. 学習する。RTX 4060（8GB）なら gpu の大きさ・バッチ 1024 で収まる見込みです。メモリ不足と出たら `--batch 512` にします:
 
    ```
@@ -126,6 +153,13 @@ riichienv には Windows 用の配布物（wheel）があり、GitHub Actions �
    - 速さを決めるのは、牌譜から盤面を作る CPU の側です。`--workers` は CPU のコア数より少し少なめにします。
    - `runs/v1/log.jsonl` の `valid_acc`（確認用データの正解率）が伸びなくなったら止めどきです。Ctrl+C で止めても、`--init runs/v1/last.pt` で続きから学べます。
 7. 強さを測る（次の節）。
+8. 学習したモデルを F ドライブにも控えておく。`git pull` で新しいコードを取る前にも、そのたびに実行しておくと安心です:
+
+   ```
+   robocopy runs F:\mahjong-models\runs /E /XO
+   ```
+
+   `runs\` の中身を `F:\mahjong-models\runs` にコピーします。新しくなったファイルだけを写し、F 側のファイルは消しません。
 
 WSL2 の Ubuntu でも同じ手順で動きます（仮想環境は `python3 -m venv`、有効にするのは `source .venv-train/bin/activate`）。
 

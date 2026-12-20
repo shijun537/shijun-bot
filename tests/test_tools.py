@@ -8,6 +8,7 @@ RiichiLab には接続しません。API の応答と ZIP は、ここで作っ�
 import gzip
 import hashlib
 import json
+import os
 import sys
 import tempfile
 import zipfile
@@ -19,7 +20,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 import bot_history  # noqa: E402
 import build_dataset  # noqa: E402
 import download_archives  # noqa: E402
-from riichilab_data import add_play_stats, game_log_url, new_stats, read_events  # noqa: E402
+from riichilab_data import add_play_stats, default_archives_dir, game_log_url, new_stats, read_events  # noqa: E402
 
 
 def fake_api(total, page_size=20):
@@ -155,9 +156,39 @@ def test_download():
     print("ZIP のダウンロードと確かめ: OK")
 
 
+def test_archives_dir():
+    """ZIP の置き場所を、環境変数 MAHJONG_LOGS_DIR・--archives・* を含む指定で選べること。"""
+    saved = os.environ.pop("MAHJONG_LOGS_DIR", None)
+    try:
+        assert default_archives_dir() == ROOT / "data" / "riichilab" / "archives"
+        with tempfile.TemporaryDirectory() as d:
+            logs = Path(d) / "mahjong-logs"
+            logs.mkdir()
+            with zipfile.ZipFile(logs / "2026-12-19.zip", "w") as z:
+                z.writestr("2026-12-19/aaaa.jsonl", jsonl(random_game_events(1)))
+            os.environ["MAHJONG_LOGS_DIR"] = str(logs)
+            assert default_archives_dir() == logs
+            out1 = Path(d) / "from-env"
+            build_dataset.main(["--out", str(out1)])
+            assert [f.name for f in out1.glob("*/*.json.gz")] == ["aaaa.json.gz"]
+            del os.environ["MAHJONG_LOGS_DIR"]
+            out2 = Path(d) / "from-option"
+            build_dataset.main(["--archives", str(logs), "--out", str(out2)])
+            assert [f.name for f in out2.glob("*/*.json.gz")] == ["aaaa.json.gz"]
+            out3 = Path(d) / "from-glob"
+            build_dataset.main([str(logs / "*.zip"), "--out", str(out3)])
+            assert [f.name for f in out3.glob("*/*.json.gz")] == ["aaaa.json.gz"]
+    finally:
+        os.environ.pop("MAHJONG_LOGS_DIR", None)
+        if saved is not None:
+            os.environ["MAHJONG_LOGS_DIR"] = saved
+    print("牌譜の置き場所の指定（環境変数・--archives・*）: OK")
+
+
 if __name__ == "__main__":
     test_history()
     test_play_stats()
     test_download()
     test_archive_and_dataset()
+    test_archives_dir()
     print("すべて OK")
