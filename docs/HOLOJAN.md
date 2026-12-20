@@ -54,7 +54,7 @@ cargo --version
 **切り上げ満貫の版を入れた Python では、天鳳ルールの対局（`training/evaluate.py` や模擬サーバー）も切り上げ満貫で計算されます。**
 ランク戦用の `.venv` とは別に、ホロじゃん用の仮想環境を作ってください。
 
-Windows（PowerShell、`shijun-bot` フォルダで）:
+Windows（PowerShell、リポジトリのフォルダで）:
 
 ```
 py -3.12 -m venv .venv-holojan
@@ -63,7 +63,7 @@ pip install torch
 pip install -r requirements-train.txt
 ```
 
-WSL2 の Ubuntu（`shijun-bot` フォルダで）:
+WSL2 の Ubuntu（リポジトリのフォルダで）:
 
 ```
 python3 -m venv .venv-holojan
@@ -76,7 +76,7 @@ GPU で学習するときは、`pip install torch` の代わりに docs/TRAINING
 
 ## 3. 切り上げ満貫の riichienv を作って入れる
 
-仮想環境を有効にしたまま、`shijun-bot` フォルダで実行します（Windows も WSL2 も同じです）。
+仮想環境を有効にしたまま、リポジトリのフォルダで実行します（Windows も WSL2 も同じです）。
 
 ```
 python tools/build_riichienv_kiriage.py
