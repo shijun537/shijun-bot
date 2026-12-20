@@ -92,6 +92,34 @@ def main():
         assert load(d / "run_aux2" / "last.pt")[0].aux_head is not None
         print("順位と収支も予測する学習（--aux）: OK")
 
+        # 収支を分類型（HL-Gauss）で学ぶ: 答えの分布は合計1で、平均が元の値に戻る（丸め・切り捨てなし）
+        import torch
+        from training.model import HL_MAX, hl_gauss_centers, hl_gauss_target
+        y = torch.tensor([-12.3, -0.77, 0.0, 0.39, 4.8, 29.0])
+        t = hl_gauss_target(y)
+        assert torch.allclose(t.sum(1), torch.ones(len(y)), atol=1e-5)
+        assert torch.allclose((t * hl_gauss_centers()).sum(1), y, atol=1e-3), (t * hl_gauss_centers()).sum(1)
+        try:
+            hl_gauss_target(torch.tensor([HL_MAX + 1.0]))
+            raise AssertionError("範囲の外の収支を黙って丸めた")
+        except ValueError:
+            pass
+        hl = d / "run_hl"
+        train.main(["--data", str(d / "games4p"), "--out", str(hl), "--preset", "tiny", "--steps", "20",
+                    "--batch", "32", "--eval-every", "10", "--eval-batches", "3", "--valid-ratio", "0.2",
+                    "--learn-from", "all", "--aux", "--aux-loss", "hlgauss"])
+        rec = json.loads((hl / "log.jsonl").read_text().splitlines()[-1])
+        assert rec["valid_delta_mae"] >= 0, rec
+        m, ck = load(hl / "best.pt")
+        assert m.aux_loss == "hlgauss" and ck["aux_loss"] == "hlgauss"
+        try:
+            train.main(["--data", str(d / "games4p"), "--out", str(d / "run_hl2"), "--init", str(aux / "last.pt"),
+                        "--steps", "1", "--aux", "--aux-loss", "hlgauss"])
+            raise AssertionError("回帰で学んだ頭を HL-Gauss で続けられてしまった")
+        except SystemExit:
+            pass
+        print("収支を分類型（HL-Gauss）で学ぶ: OK")
+
         res = d / "eval.json"
         evaluate.main(["--candidate", str(out / "best.pt"), "--opponent", "random", "--games", "2", "--out", str(res)])
         r = json.loads(res.read_text())
@@ -116,7 +144,7 @@ def main():
         evaluate.main(["--candidate", str(out / "best.pt"), "--opponent", str(aux / "best.pt"), "--games", "1",
                        "--out", str(cmp / "base-vs-aux.json")])
         text = report(cmp)
-        assert "足した後（aux）" in text and "直接対決を合わせた差" in text, text
+        assert "収支は回帰（aux）" in text and "直接対決を合わせた差" in text, text
         print("足す前と後の比べ方のまとめ: OK")
 
         if with_pxr:

@@ -29,7 +29,7 @@ from torch.utils.data import DataLoader
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from training.data import DecisionStream, collate, split_files  # noqa: E402
-from training.model import DELTA_SCALE, PRESETS, PolicyNet, load, save  # noqa: E402
+from training.model import AUX_LOSSES, DELTA_SCALE, PRESETS, PolicyNet, hl_gauss_target, load, save  # noqa: E402
 
 
 def losses(model, x, m, y, rank, delta, rank_weight, delta_weight):
@@ -38,11 +38,15 @@ def losses(model, x, m, y, rank, delta, rank_weight, delta_weight):
         logits = model(x, m)
         pol = F.cross_entropy(logits.float(), y)
         return pol, pol, logits, None, None
-    logits, rank_logits, delta_pred = model(x, m, with_aux=True)
+    logits, rank_logits, delta_out = model(x, m, with_aux=True)
     pol = F.cross_entropy(logits.float(), y)
     r = F.cross_entropy(rank_logits.float(), rank)
-    d = F.smooth_l1_loss(delta_pred.float(), delta / DELTA_SCALE)
-    return pol + rank_weight * r + delta_weight * d, pol, logits, rank_logits, delta_pred
+    target = delta / DELTA_SCALE
+    if model.aux_loss == "hlgauss":
+        d = -(hl_gauss_target(target) * F.log_softmax(delta_out.float(), -1)).sum(-1).mean()
+    else:
+        d = F.smooth_l1_loss(delta_out.float(), target)
+    return pol + rank_weight * r + delta_weight * d, pol, logits, rank_logits, model.delta_value(delta_out)
 
 
 @torch.no_grad()
@@ -88,6 +92,9 @@ def main(argv=None):
                     help="最終順位とその局の収支も一緒に予測させる（補助の予測目標）")
     ap.add_argument("--aux-rank-weight", type=float, default=0.5, help="--aux の順位の損失の重み")
     ap.add_argument("--aux-delta-weight", type=float, default=0.5, help="--aux の収支の損失の重み")
+    ap.add_argument("--aux-loss", choices=AUX_LOSSES, default="regression",
+                    help="--aux の収支の学び方。regression: 1つの値を当てる（初期値）、"
+                         "hlgauss: 目盛りごとの確率として当てる分類型（Stop Regressing, ICML 2024）")
     args = ap.parse_args(argv)
 
     torch.manual_seed(args.seed)
@@ -104,9 +111,12 @@ def main(argv=None):
         start = int(ck.get("step") or 0)
         print(f"{args.init} から続きを学びます（{start} 歩目から）")
     else:
-        model, start = PolicyNet(**PRESETS[args.preset], aux=args.aux).to(args.device), 0
+        model, start = PolicyNet(**PRESETS[args.preset], aux=args.aux, aux_loss=args.aux_loss).to(args.device), 0
     if args.aux:
-        model.enable_aux()
+        try:
+            model.enable_aux(args.aux_loss)
+        except ValueError as e:
+            sys.exit(str(e))
     model.train()
     print(f"モデル {model.config}、{sum(p.numel() for p in model.parameters()):,} パラメータ")
 
@@ -148,7 +158,8 @@ def main(argv=None):
             log.write(json.dumps(rec) + "\n")
             log.flush()
             meta = {"learn_from": args.learn_from, "data": str(args.data), "valid_acc": rec["valid_acc"],
-                    "aux": bool(model.aux_head is not None)}
+                    "aux": bool(model.aux_head is not None),
+                    "aux_loss": model.aux_loss if model.aux_head is not None else None}
             save(args.out / "last.pt", model, start + step, meta)
             if rec["valid_acc"] > best:
                 best = rec["valid_acc"]
