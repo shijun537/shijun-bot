@@ -13,7 +13,21 @@
 重みのファイルはこのリポジトリには入れていません。`tools/download_weights.py` か、
 bot.py の初回起動のときに、配布元（pxr-mahjong の GitHub Releases）から各自で取得します。
 
+## RiichiLab の牌譜（tools/ で取得するデータ）
+
+- 出典: RiichiLab（https://riichi.dev）
+- 2026-12-13 00:00 UTC 以降に終わった対局の牌譜: Creative Commons Attribution 4.0 International（CC BY 4.0）
+  - 公開・再配布するときは「RiichiLab (riichi.dev)」の名前、ライセンスへのリンク、変更点を書く必要があります。
+  - 条件: https://riichi.dev/terms ・ 全文: https://creativecommons.org/licenses/by/4.0/legalcode
+- それより前の牌譜は個人の非商用の研究にしか使えず、再配布もできないため、tools/ は取りません。
+- 牌譜はこのリポジトリには入れません（data/ は Git の対象外）。取得した場所に ATTRIBUTION.md を書き出します。
+
+## 参考にした資料
+
+- lisbun/lisjong-arena（MIT）の docs/riichilab-self-history.md: RiichiLab の対局履歴 API と牌譜の URL の形を知るために読みました。コードは写していません。
+- smly/RiichiEnv（Apache-2.0）: 牌譜の再生（MjaiReplay）を pip で入る riichienv パッケージから使います。
+
 ## このリポジトリのコード
 
-bot.py、pxr_agent.py、tests/、tools/、.github/ は shijun-bot のために書いたコードで、pxr-mahjong のコードは含みません。
+bot.py、pxr_agent.py、tests/、tools/、docs/、.github/ は shijun-bot のために書いたコードで、pxr-mahjong のコードは含みません。
 動かすと pxr-mahjong の重みを使うので、その使い方は上の CC BY-NC 4.0 の条件（非営利・作者表示）に従います。

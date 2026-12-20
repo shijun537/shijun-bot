@@ -34,6 +34,9 @@ jobs:
           pip install -r requirements.txt
           python tools/download_weights.py
 
+      - name: 成績集計・牌譜・学習データの道具のテスト（ネット接続なし）
+        run: python tests/test_tools.py
+
       - name: 立て直しのテスト
         run: python tests/test_recovery.py
 
