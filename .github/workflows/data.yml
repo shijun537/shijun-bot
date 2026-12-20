@@ -1,13 +1,12 @@
 # 成績の集計と、学習用の牌譜の取得（トークンは使いません。RiichiLab の公開データだけを読みます）。
-# - 毎日 10:30（日本時間）に、ランク戦のボット（ボットID 918）の成績と、前日ぶんの牌譜を学習用の形にしたものを作ります。
-# - Actions の画面から手動でも動かせます。train_steps を 1 以上にすると、CPU で小さく学習して pxr と打ち比べます。
+# - 毎日の実行は手元の PC に移しました（tools/daily_local.py と tools/windows/register_daily_task.ps1。docs/LOCAL_DAILY.md）。
+#   GitHub の保存容量と実行時間を使わないためです。ここは Actions の画面から手動で動かすときだけ動きます。
+# - 手動のとき: ランク戦のボット（ボットID 918）の成績と、牌譜を学習用の形にしたものを作ります。train_steps を 1 以上にすると、CPU で小さく学習して pxr と打ち比べます。
 # - 牌譜は Git には入れず、実行結果の Artifacts に1日だけ残します（非公開リポジトリの保存容量 500MB に収めるため）。
 #   CC BY 4.0、出典は ATTRIBUTION.md。
 name: data
 
 on:
-  schedule:
-    - cron: "30 1 * * *"   # UTC 1:30 = 日本時間 10:30（RiichiLab が前日ぶんをまとめるのは UTC 0:30 ごろ）
   workflow_dispatch:
     inputs:
       days:

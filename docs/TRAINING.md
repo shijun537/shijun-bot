@@ -26,6 +26,7 @@ python tools/download_archives.py --days 1
 
 - RiichiLab が日ごとに公開している ZIP を取り、大きさと SHA-256 を一覧と照らし合わせます。
 - 1日ぶんは4人打ち約1.3万局、ZIP で約80〜90MB です（2026-12-13〜12-19 の7日ぶんで合計約590MB、2026-12-20 時点）。
+- 毎朝の取得・変換・成績の集計は、手元の PC で自動で行えます（[LOCAL_DAILY.md](LOCAL_DAILY.md)）。
 
 ## 3. 学習に使う形にする
 

@@ -8,3 +8,4 @@ venv/
 *.pth
 data/
 runs/
+out/
