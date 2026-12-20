@@ -29,5 +29,11 @@ bot.py の初回起動のときに、配布元（pxr-mahjong の GitHub Releases
 
 ## このリポジトリのコード
 
-bot.py、pxr_agent.py、tests/、tools/、docs/、.github/ は shijun-bot のために書いたコードで、pxr-mahjong のコードは含みません。
+bot.py、pxr_agent.py、training/、tests/、tools/、docs/、.github/ は shijun-bot のために書いたコードで、pxr-mahjong のコードは含みません。
 動かすと pxr-mahjong の重みを使うので、その使い方は上の CC BY-NC 4.0 の条件（非営利・作者表示）に従います。
+
+## training/ で学習したモデル
+
+training/ のコードはこのリポジトリで書いたもので、Mortal（AGPL-3.0）や pxr-mahjong のコードは写していません。
+pxr-mahjong の重みも使いません（形が違うため読み込めません）。評価で pxr と打ち比べるときだけ、pxr を相手として動かします。
+RiichiLab の牌譜（CC BY 4.0）で学習したモデルを公開するときは、学習に RiichiLab (riichi.dev) の牌譜を使ったことを書いておいてください。

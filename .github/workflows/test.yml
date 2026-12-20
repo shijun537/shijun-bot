@@ -37,6 +37,9 @@ jobs:
       - name: 成績集計・牌譜・学習データの道具のテスト（ネット接続なし）
         run: python tests/test_tools.py
 
+      - name: 学習と評価の仕組みのテスト（小さな牌譜で学習し、pxr とも1局打つ）
+        run: python tests/test_training.py --pxr
+
       - name: 立て直しのテスト
         run: python tests/test_recovery.py
 

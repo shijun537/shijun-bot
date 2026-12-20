@@ -56,8 +56,59 @@ python tools/build_dataset.py --export-steps 1000
 - **pxr-mahjong の学習コード**: 公開されていません（推論と対戦評価だけ）。続きを学ばせるなら、`iter_decisions()` と pxr のモデル定義（MIT）を土台に学習ループを書く必要があります。重みは CC BY-NC 4.0 のままです。
 - **edgy-raven/nyckelfageln**（RiichiLab の牌譜を集めるコードあり）: ライセンスの表示が無いため、コードは使っていません。
 
+## 4. GitHub Actions で毎日まとめて動かす（data.yml）
+
+`.github/workflows/data.yml` が毎日 10:30（日本時間）に、shijun-bot（ボットID 918）の成績と、前日ぶんの学習用の牌譜を作ります。
+結果は実行結果のページの「Summary」と「Artifacts」に出ます（成績は30日、牌譜は7日で消えます）。
+Actions の画面から「data」→「Run workflow」で手動でも動かせ、`train_steps` に 1 以上を入れると、
+その牌譜で CPU で小さく学習し、pxr と打ち比べた結果も Artifacts に残します。
+
+## 5. 学習（training/）
+
+牌譜の手をまねる教師あり学習の仕組みです。コードはこのリポジトリで書いたもの（MIT）です。
+
+- 入力は RiichiEnv の `Observation.encode_extended()`（215 × 34）、出力は RiichiEnv の行動番号 82 通りです。bot.py がサーバーから受け取る盤面と同じ形なので、学習したモデルはそのままボットに組み込めます。
+- 手本にする席は `--learn-from` で選べます。初期値の `top2` は、各局の最終順位が上位2人の手だけを使います（RiichiLab には弱いボットも混ざるため）。
+- 確認用に、局単位で 2% を学習から外し、その正解率で `best.pt` を選びます。
+
+CPU での動作確認（数秒）:
+
+```
+python tests/test_training.py
+```
+
+手元の牌譜での学習と評価:
+
+```
+python -m training.train --data data/riichilab/games4p --out runs/try --preset small --steps 2000
+python -m training.evaluate --candidate runs/try/best.pt --opponent pxr --games 40
+```
+
+### GPU での学習の手順
+
+1. NVIDIA の GPU がある Linux（WSL2 可）か、時間借りのクラウド GPU を用意する。
+2. このリポジトリを clone し、Python 3.12 の venv で `pip install torch`（CUDA 版）と `pip install -r requirements.txt` を入れる。
+3. 牌譜を取る: `python tools/download_archives.py --days 7` と `python tools/build_dataset.py --check 20`（7日ぶんで ZIP 約590MB）。
+4. 学習する:
+
+   ```
+   python -m training.train --data data/riichilab/games4p --out runs/v1 --preset gpu --device cuda \
+       --steps 200000 --batch 1024 --workers 8 --eval-every 2000
+   ```
+
+   `runs/v1/log.jsonl` の `valid_acc`（確認用データの正解率）が伸びなくなったら止めどきです。止めても `--init runs/v1/last.pt` で続きから学べます。
+5. 打ち比べる: `python -m training.evaluate --candidate runs/v1/best.pt --opponent pxr --games 400 --device cuda`。
+   平均順位が 2.50 より小さければ pxr より強い見込みです。差が標準誤差の2倍より小さいうちは、まだ分かりません。
+6. 強ければ、別のボットとして RiichiLab に登録して、実戦で shijun-bot と比べます（bot.py への組み込みは別の作業）。
+
+### pxr の重みから続きを学ばない理由
+
+pxr-mahjong の学習用コードと学習用の入力の作り方は公開されていません。pxr のモデルは、局の最初からのイベントを順に読む独自の入力（Rust の部品で作る）を使うので、
+牌譜からその入力と正解の手を作る部分を一から書き起こす必要があり、今回は見送りました。
+自分のモデルは pxr の重みを使わないので、CC BY-NC 4.0 の非営利の条件は付きません（牌譜の CC BY 4.0 の出典表示は要ります）。
+
 ## 次の段階（GPU が要るところ）
 
-- 学習: 上で作った牌譜から、教師あり学習（強いボットの手をまねる）か、自己対戦の強化学習。
-- 評価: 新旧の重みを同じ配牌で打ち比べる。pxr-mahjong に付いている `yamawake-arena`（例: `yamawake-arena --mode 2v2 --players pxr rulebot --walls 10 --wall-seed 777`）が使えます。
+- 学習: 上の「GPU での学習の手順」。自己対戦の強化学習は、教師あり学習で pxr に近づいてからの話です。
+- 評価: `training/evaluate.py` のほか、pxr-mahjong に付いている `yamawake-arena` でも pxr 同士を打ち比べられます。
 - 本番: 新しい重みは別のボットとして登録して、今の shijun-bot と成績を比べるのが安全です。
