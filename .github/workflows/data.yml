@@ -39,6 +39,7 @@ jobs:
           python-version: "3.12"
       - name: 成績の集計
         run: |
+          set -o pipefail
           python tools/bot_history.py --bot-id "$BOT_ID" --logs 50 --out out/history | tee stats.txt
           { echo '## shijun-bot の成績'; echo '```'; cat stats.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
@@ -64,6 +65,7 @@ jobs:
         env:
           DAYS: ${{ inputs.days || '1' }}
         run: |
+          set -o pipefail
           case "$DAYS" in (''|*[!0-9]*) echo "::error::日数は数字で指定してください"; exit 1;; esac
           python tools/download_archives.py --list | tail -3
           python tools/download_archives.py --days "$DAYS"
@@ -108,6 +110,7 @@ jobs:
           STEPS: ${{ inputs.train_steps }}
         run: |
           case "$STEPS" in (''|*[!0-9]*) echo "::error::歩数は数字で指定してください"; exit 1;; esac
+          set -o pipefail
           python -m training.train --data data/riichilab/games4p --out runs/cpu --preset small \
             --steps "$STEPS" --batch 256 --eval-every 500 --workers 3 | tee train.txt
       - name: pxr と打ち比べ
@@ -115,6 +118,7 @@ jobs:
           GAMES: ${{ inputs.eval_games }}
         run: |
           case "$GAMES" in (''|*[!0-9]*) echo "::error::対局数は数字で指定してください"; exit 1;; esac
+          set -o pipefail
           python -m training.evaluate --candidate runs/cpu/best.pt --opponent pxr --games "$GAMES" \
             --out runs/cpu/eval.json | tee eval.txt
           { echo '## CPU での試し学習'; echo '```'; tail -3 train.txt; tail -1 eval.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"

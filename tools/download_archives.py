@@ -24,9 +24,16 @@ from riichilab_data import ARCHIVE_INDEX, ARCHIVES, ATTRIBUTION, CC_BY_SINCE, fe
 
 
 def load_index(get=fetch):
-    entries = json.loads(get(ARCHIVE_INDEX))
-    if isinstance(entries, dict):  # 形が変わって {"archives": [...]} になっても読めるように
-        entries = entries.get("archives") or entries.get("entries") or []
+    data = json.loads(get(ARCHIVE_INDEX))
+    entries = data
+    if isinstance(data, dict):  # 今の形は {"schema_version": 1, "dates": [...]}（2026-12-20 確認）
+        entries = next((v for k in ("dates", "archives", "entries") if isinstance(v := data.get(k), list)), None)
+        if entries is None:     # 知らない形なら、"date" を持つ要素の list を探す
+            entries = next((v for v in data.values()
+                            if isinstance(v, list) and v and isinstance(v[0], dict) and "date" in v[0]), None)
+    if not isinstance(entries, list) or not entries:
+        keys = list(data) if isinstance(data, dict) else type(data).__name__
+        raise ValueError(f"牌譜の一覧を読めませんでした（形が変わった可能性があります: {keys}）")
     return sorted(entries, key=lambda e: e["date"], reverse=True)
 
 

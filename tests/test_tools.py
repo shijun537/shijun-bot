@@ -139,6 +139,13 @@ def test_download():
             pass
         idx = json.dumps([entry, dict(entry, date="2026-12-13")]).encode()
         assert [e["date"] for e in download_archives.load_index(get=lambda url: idx)] == ["2026-12-19", "2026-12-13"]
+        idx2 = json.dumps({"schema_version": 1, "dates": [dict(entry, date="2026-12-13"), entry]}).encode()
+        assert [e["date"] for e in download_archives.load_index(get=lambda url: idx2)] == ["2026-12-19", "2026-12-13"]
+        try:
+            download_archives.load_index(get=lambda url: b'{"schema_version": 1}')
+            raise AssertionError("空の一覧を受け入れてしまった")
+        except ValueError:
+            pass
     print("ZIP のダウンロードと確かめ: OK")
 
 
