@@ -45,6 +45,80 @@ def iter_games(zips):
                 yield name, payload
 
 
+def _zip_members(zip_path):
+    """ZIP の中の牌譜ファイルの名前を返す（build_dataset.py と同じ見分け方）。"""
+    import zipfile
+    from build_dataset import LOG_SUFFIXES, META_NAMES
+    with zipfile.ZipFile(zip_path) as z:
+        for info in z.infolist():
+            base = info.filename.rsplit("/", 1)[-1]
+            if info.is_dir():
+                continue
+            if base in META_NAMES:
+                yield "META", info.filename
+            elif base.endswith(LOG_SUFFIXES):
+                yield "LOG", info.filename
+
+
+def _read_member(z, member):
+    """ZIP の1ファイルから (game_id, 番号, events) を返す。1ファイルに何局あっても扱う。"""
+    from build_dataset import split_games
+    from riichilab_data import read_events
+    base = member.rsplit("/", 1)[-1]
+    stem = base.split(".", 1)[0]
+    games = split_games(read_events(z.read(member)))
+    for i, g in enumerate(games):
+        yield (stem if len(games) == 1 else f"{stem}-{i}"), i, g
+
+
+def _scan_zip(zip_path):
+    """1つの ZIP の4人打ちの対局について、(game_id, ファイル名, 番号, 席の名前, 最終順位) と games.json の中身を返す。
+
+    別々の CPU のコアで ZIP ごとに動かせるように、プロセスの外の状態を使いません。
+    """
+    import zipfile
+    from riichilab_data import CC_BY_SINCE, is_complete, players_of
+    if Path(zip_path).name[:10] < CC_BY_SINCE:
+        raise SystemExit(f"{zip_path}: {CC_BY_SINCE} より前の牌譜は使いません（CC BY 4.0 の対象外）")
+    out, metas, first = [], [], None
+    with zipfile.ZipFile(zip_path) as z:
+        for kind, member in _zip_members(zip_path):
+            if kind == "META":
+                metas.append(z.read(member))
+                continue
+            for gid, idx, ev in _read_member(z, member):
+                if not (is_complete(ev) and players_of(ev) == 4):
+                    continue
+                ranks = final_ranks(ev)
+                if ranks is None:
+                    continue
+                names = ev[0].get("names")
+                names = [str(n) for n in names] if isinstance(names, list) and len(names) == 4 and all(names) else None
+                first = first or json.dumps(ev[0], ensure_ascii=False)[:600]
+                out.append((gid, str(zip_path), member, idx, names, ranks))
+    return out, metas, first
+
+
+_OPEN_ZIPS: dict = {}  # コアごとに、開いた ZIP を使い回す（目次を毎回読まないように）
+
+
+def _load_game(zip_path, member, idx):
+    import zipfile
+    z = _OPEN_ZIPS.get(zip_path)
+    if z is None:
+        z = _OPEN_ZIPS[zip_path] = zipfile.ZipFile(zip_path)
+    for _gid, i, ev in _read_member(z, member):
+        if i == idx:
+            return ev
+    raise KeyError(f"{zip_path}:{member}#{idx}")
+
+
+def scan_all(zips, workers):
+    """ZIP ごとに別のコアで読み、全部の対局の一覧をまとめる。"""
+    with Pool(max(1, min(workers, len(zips)))) as pool:
+        return pool.map(_scan_zip, [str(z) for z in zips])
+
+
 def seat_names(events, meta_by_id, game_id):
     """席ごとのボットの名前。start_game の names か、games.json の情報から。分からなければ None。"""
     names = events[0].get("names")
@@ -83,18 +157,26 @@ def parse_meta(blob):
 
 
 def _work(args):
-    game_id, events, seed, p2, p3, reasons, no_depth2 = args
+    game_id, events, seed, p2, p3, policy = args
+    if isinstance(events, tuple):  # (ZIP, ファイル名, 番号) なら、このコアで読む
+        try:
+            events = _load_game(*events)
+        except Exception as e:
+            return game_id, [], repr(e)[:200], []
     rng = random.Random(seed)
 
     def depth2(seat, ky, rec):
         s = rec["sh_before"]
-        if reasons:  # 理由を調べるとき: 立直のない場面で受け入れ最大を外した打牌は全部、ほかは1向聴の2割
-            return (not rec["is_best"] and rec["others_riichi"] == 0) or (s == 1 and rng.random() < 0.2)
+        deviation = not rec["is_best"] and rec["others_riichi"] == 0
+        if policy == "reasons":  # 理由を調べるとき: 立直のない場面で受け入れ最大を外した打牌は全部、ほかは1向聴の2割
+            return deviation or (s == 1 and rng.random() < 0.2)
+        if policy == "deviations":  # 外れだけ（多くの対局を調べるとき）
+            return deviation
         return s == 1 or (s == 2 and rng.random() < p2) or (s >= 3 and rng.random() < p3)
 
     recs = []
     try:
-        for r in decisions(events, depth2=None if no_depth2 else depth2, game_id=game_id):
+        for r in decisions(events, depth2=None if policy == "none" else depth2, game_id=game_id):
             recs.append(r)
     except Exception as e:  # 読めない対局は飛ばして数える
         return game_id, [], repr(e)[:200], []
@@ -134,34 +216,36 @@ def main(argv=None):
     ap.add_argument("--no-depth2", action="store_true", help="2手先を計算しない（速い。meta.py 用に多くの対局を調べるとき）")
     ap.add_argument("--rank-zip", action="append", default=[],
                     help="ボットの平均順位を、この別の日の ZIP でも数える（運の影響を分けるため）")
+    ap.add_argument("--deviation-depth2", action="store_true",
+                    help="2手先は、立直のない場面で受け入れ最大を外した打牌だけ計算する（外れの理由を多くの対局で調べるとき）")
     ap.add_argument("--reasons", action="store_true",
                     help="外れの理由を調べる設定（外れは全部2手先まで計算し、上位ボットのいる対局を先に調べる）")
     ap.add_argument("--workers", type=int, default=os.cpu_count() or 1)
     ap.add_argument("--out", type=Path, default=ROOT / "out" / "tile_efficiency")
     args = ap.parse_args(argv)
+    policy = ("none" if args.no_depth2 else "reasons" if args.reasons
+              else "deviations" if args.deviation_depth2 else "default")
     args.out.mkdir(parents=True, exist_ok=True)
 
-    # 1. 全対局の席の名前と順位
+    # 1. 全対局の席の名前と順位（ZIP ごとに別のコアで読む）
     t0 = time.time()
-    meta_by_id, games, meta_sample = {}, {}, None
+    meta_by_id, games, where, meta_sample, first = {}, {}, {}, None, None
+    scanned = scan_all(args.zip, args.workers)
+    for _out, metas, fst in scanned:
+        first = first or fst
+        for m in metas:
+            meta_sample = meta_sample or m[:1500].decode("utf-8", "replace")
+            meta_by_id.update(parse_meta(m))
     no_names = 0
-    for gid, ev in iter_games(args.zip):
-        if gid == "META":
-            meta_sample = meta_sample or ev[:1500].decode("utf-8", "replace")
-            meta_by_id.update(parse_meta(ev))
-            continue
-        ranks = final_ranks(ev)
-        if ranks is None:
-            continue
-        games[gid] = (seat_names(ev, meta_by_id, gid), ranks)
-        if len(games) == 1:
-            print("最初の start_game:", json.dumps(ev[0], ensure_ascii=False)[:600])
-    # games.json が牌譜より後に来た場合に備えて、名前をもう一度引く
-    for gid, (names, ranks) in list(games.items()):
-        if names is None:
-            names = meta_by_id.get(gid)
-            games[gid] = (names, ranks)
+    for out, _metas, _fst in scanned:
+        for gid, zp, member, idx, names, ranks in out:
+            names = names or meta_by_id.get(gid)
             no_names += names is None
+            games[gid] = (names, ranks)
+            where[gid] = (zp, member, idx)
+    del scanned
+    if first:
+        print("最初の start_game:", first)
     print(f"4人打ちの対局: {len(games)}（名前が分からない対局 {no_names}）  読むのにかかった時間 {time.time() - t0:.0f}秒")
     if meta_sample:
         print("games.json の先頭:", meta_sample[:800])
@@ -190,15 +274,12 @@ def main(argv=None):
     tier_of = {b["name"]: b.get("tier", "few") for b in bots}
     if args.rank_zip:  # 別の日の平均順位（調べる対局とは別の対局なので、その対局の運が入らない）
         other = defaultdict(lambda: [0, 0])
-        for gid, ev in iter_games(args.rank_zip):
-            if gid == "META":
-                continue
-            ranks = final_ranks(ev)
-            names = ev[0].get("names")
-            if ranks and isinstance(names, list) and len(names) == 4:
-                for n, r in zip(names, ranks):
-                    other[str(n)][0] += 1
-                    other[str(n)][1] += r
+        for out, _metas, _fst in scan_all(args.rank_zip, args.workers):
+            for _gid, _zp, _member, _idx, names, ranks in out:
+                if names:
+                    for n, r in zip(names, ranks):
+                        other[n][0] += 1
+                        other[n][1] += r
         for b in bots:
             o = other.get(b["name"])
             b["other_day_games"] = o[0] if o else 0
@@ -221,22 +302,12 @@ def main(argv=None):
     slots = threading.Semaphore(args.workers * 4)
     stop = threading.Event()
 
-    def jobs():  # ZIP の中の順ではなく、選んだ順に調べる（時間切れでも上位の対局が先に入るように）
-        chosen = {}
-        for gid, ev in iter_games(args.zip):
-            if gid in pick:
-                if not args.reasons:  # 無作為に選んだときは ZIP の順のままでよい（全部をメモリに持たない）
-                    slots.acquire()
-                    if stop.is_set():
-                        return
-                    yield gid, ev, rng.randrange(1 << 30), args.p2, args.p3, args.reasons, args.no_depth2
-                    continue
-                chosen[gid] = ev
-        for gid in sorted(chosen, key=order.get):
+    def jobs():  # 選んだ順に調べる（--reasons なら上位の対局が先。時間切れでもそれが入るように）
+        for gid in sorted(order, key=order.get):
             slots.acquire()
             if stop.is_set():
                 return
-            yield gid, chosen.pop(gid), rng.randrange(1 << 30), args.p2, args.p3, args.reasons, args.no_depth2
+            yield (gid, where[gid], rng.randrange(1 << 30), args.p2, args.p3, policy)
 
     t1 = time.time()
     n_games = n_dec = 0
