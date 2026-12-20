@@ -1,0 +1,3 @@
+since,label,note
+# ランク戦で使うモデルを切り替えたら、切り替えた時刻（RiichiLab の対局履歴と同じ表示の時刻）と名前を1行足す
+2026-12-20 00:00:00,pxr_7M_v1.1,pxr-mahjong の公開の重み（Shintaro Minami 氏、CC BY-NC 4.0）

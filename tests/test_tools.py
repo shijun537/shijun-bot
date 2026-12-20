@@ -46,6 +46,12 @@ def test_history():
     lines = bot_history.summary_lines(rows)
     assert "45 試合" in lines[0] and "切断 1 回" in lines[-1], lines
     assert bot_history.to_csv(rows).count("\n") == 46
+    vpath = Path(tempfile.mkdtemp()) / "v.csv"
+    vpath.write_text("since,label,note\n# comment\n2026-12-19 00:00:00,new,\n2026-12-01 00:00:00,old,\n", encoding="utf-8")
+    vs = bot_history.load_versions(vpath)
+    assert vs == [("2026-12-01 00:00:00", "old"), ("2026-12-19 00:00:00", "new")], vs
+    vl = bot_history.version_lines(rows, vs)
+    assert vl[0].startswith("old: 25 試合") and vl[1].startswith("new: 20 試合"), vl
     assert game_log_url("abc", "2026-12-15 14:59:03").endswith("/mjai-logs/2026/12/15/abc.jsonl.gz")
     print("履歴の取得と集計: OK")
 

@@ -50,3 +50,30 @@ jobs:
           sleep 3
           RIICHILAB_TOKEN=dummy python bot.py --ranked --games 2 --url ws://127.0.0.1:8765
           wait "$server"
+
+  # pxr を使わない部分（牌譜の道具・自前モデルの学習と評価）が Windows でもそのまま動くかを確かめる
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: インストール（CPU 用 PyTorch と riichienv）
+        run: |
+          python -m pip install --upgrade pip
+          pip install torch
+          pip install -r requirements-train.txt
+
+      - name: 牌譜の道具のテスト
+        env:
+          PYTHONUTF8: "1"
+        run: python tests/test_tools.py
+
+      - name: 学習と評価のテスト
+        env:
+          PYTHONUTF8: "1"
+        run: python tests/test_training.py
