@@ -18,9 +18,17 @@ on:
         required: true
         default: "0"
       eval_games:
-        description: "学習したモデルと pxr の対局数"
+        description: "学習したモデルと pxr の対局数（compare_aux のときは、比べる対局の数）"
         required: true
         default: "8"
+      compare_aux:
+        description: "順位と収支の予測を足す前と後を、同じ条件で学習して打ち比べる（train_steps も指定）"
+        type: boolean
+        default: false
+      reference_run:
+        description: "compare_aux のとき、相手にする旧版のモデル（data の実行ID。空なら使わない）"
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -81,7 +89,7 @@ jobs:
           compression-level: 0   # 中身はすでに gzip なので、もう一度は圧縮しない
 
   train-smoke:
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.train_steps != '0' }}
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.train_steps != '0' && !inputs.compare_aux }}
     needs: dataset
     runs-on: ubuntu-24.04
     timeout-minutes: 300
@@ -130,3 +138,114 @@ jobs:
             train.txt
             eval.txt
           retention-days: 14
+
+  # 順位と収支の予測（--aux）を足す前（base）と後（aux）を、同じ牌譜・歩数・シードで学習し、
+  # どちらもルールの相手と、旧版のモデル（reference_run）と、同じ配牌で打たせる。
+  compare-aux-train:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.compare_aux }}
+    needs: dataset
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    strategy:
+      matrix:
+        variant: [base, aux]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 入力の確かめ
+        env:
+          STEPS: ${{ inputs.train_steps }}
+          GAMES: ${{ inputs.eval_games }}
+          REF: ${{ inputs.reference_run }}
+        run: |
+          case "$STEPS" in (''|*[!0-9]*) echo "::error::歩数は数字で指定してください"; exit 1;; esac
+          case "$GAMES" in (''|*[!0-9]*) echo "::error::対局数は数字で指定してください"; exit 1;; esac
+          case "$REF" in (*[!0-9]*) echo "::error::reference_run は実行IDの数字か空にしてください"; exit 1;; esac
+      - name: インストール（CPU 用 PyTorch と riichienv）
+        run: |
+          python -m pip install --upgrade pip
+          pip install "torch>=2.15,<2.16" --index-url https://download.pytorch.org/whl/cpu
+          pip install -r requirements-train.txt
+      - uses: actions/download-artifact@v4
+        with:
+          name: games4p-${{ github.run_id }}
+          path: data/riichilab/games4p
+      - uses: actions/download-artifact@v4
+        if: ${{ inputs.reference_run != '' }}
+        with:
+          name: cpu-run-${{ inputs.reference_run }}
+          path: ref
+          run-id: ${{ inputs.reference_run }}
+          github-token: ${{ github.token }}
+      - name: CPU で学習（${{ matrix.variant }}）
+        env:
+          STEPS: ${{ inputs.train_steps }}
+          VARIANT: ${{ matrix.variant }}
+        run: |
+          set -o pipefail
+          extra=""
+          if [ "$VARIANT" = aux ]; then extra="--aux"; fi
+          python -m training.train --data data/riichilab/games4p --out "runs/$VARIANT" --preset small \
+            --steps "$STEPS" --batch 256 --eval-every 2000 --eval-batches 200 --workers 3 --seed 0 $extra | tee "train-$VARIANT.txt"
+      - name: ルールの相手と打ち比べ
+        env:
+          GAMES: ${{ inputs.eval_games }}
+          VARIANT: ${{ matrix.variant }}
+        run: |
+          set -o pipefail
+          python -m training.evaluate --candidate "runs/$VARIANT/best.pt" --opponent rule --games "$GAMES" \
+            --out "runs/$VARIANT/eval-rule.json" | tail -2
+      - name: 旧版のモデルと打ち比べ
+        if: ${{ inputs.reference_run != '' }}
+        env:
+          GAMES: ${{ inputs.eval_games }}
+          VARIANT: ${{ matrix.variant }}
+        run: |
+          set -o pipefail
+          python -m training.evaluate --candidate "runs/$VARIANT/best.pt" --opponent ref/runs/cpu/best.pt \
+            --games "$GAMES" --out "runs/$VARIANT/eval-ref.json" | tail -2
+      - uses: actions/upload-artifact@v4
+        with:
+          name: compare-${{ matrix.variant }}-${{ github.run_id }}
+          path: |
+            runs/${{ matrix.variant }}
+            train-${{ matrix.variant }}.txt
+          retention-days: 14
+
+  compare-aux-report:
+    needs: compare-aux-train
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: インストール（CPU 用 PyTorch と riichienv）
+        run: |
+          python -m pip install --upgrade pip
+          pip install "torch>=2.15,<2.16" --index-url https://download.pytorch.org/whl/cpu
+          pip install -r requirements-train.txt
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: compare-*-${{ github.run_id }}
+          merge-multiple: true
+          path: cmp
+      - name: 足した後（aux）と前（base）を直接打たせる
+        env:
+          GAMES: ${{ inputs.eval_games }}
+        run: |
+          set -o pipefail
+          python -m training.evaluate --candidate cmp/runs/aux/best.pt --opponent cmp/runs/base/best.pt \
+            --games "$GAMES" --out cmp/aux-vs-base.json | tail -2
+          python -m training.evaluate --candidate cmp/runs/base/best.pt --opponent cmp/runs/aux/best.pt \
+            --games "$GAMES" --out cmp/base-vs-aux.json | tail -2
+      - name: まとめ
+        run: python tools/compare_report.py cmp | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: compare-report-${{ github.run_id }}
+          path: cmp
+          retention-days: 30
