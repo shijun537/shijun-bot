@@ -58,8 +58,8 @@ def split_files(files, valid_ratio=0.02, seed=0):
 class DecisionStream(IterableDataset):
     """局のファイルを順に読み、判断の場面を1つずつ返す。shuffle_buffer で近くの場面を混ぜる。"""
 
-    def __init__(self, files, learn_from="top2", shuffle_buffer=20000, repeat=True, seed=0):
-        self.files, self.learn_from = list(files), learn_from
+    def __init__(self, files, learn_from="top2", shuffle_buffer=20000, repeat=True, seed=0, featurize=features):
+        self.files, self.learn_from, self.featurize = list(files), learn_from, featurize
         self.shuffle_buffer, self.repeat, self.seed = shuffle_buffer, repeat, seed
 
     def _samples(self, files):
@@ -67,7 +67,7 @@ class DecisionStream(IterableDataset):
             try:
                 seats = seats_to_learn(f, self.learn_from)
                 for seat, obs, act in iter_decisions(f, seats):
-                    x, m = features(obs)
+                    x, m = self.featurize(obs)
                     a = act.encode()
                     if not m[a]:      # 牌譜の手が合法手に無い場面は使わない（ルールの違いなど）
                         continue

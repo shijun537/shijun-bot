@@ -40,6 +40,9 @@ jobs:
       - name: 学習と評価の仕組みのテスト（小さな牌譜で学習し、pxr とも1局打つ）
         run: python tests/test_training.py --pxr
 
+      - name: pxr 型のモデルのテスト（河のセル・学習・対局）
+        run: python tests/test_model_pxr.py
+
       - name: 立て直しのテスト
         run: python tests/test_recovery.py
 
@@ -77,3 +80,8 @@ jobs:
         env:
           PYTHONUTF8: "1"
         run: python tests/test_training.py
+
+      - name: pxr 型のモデルのテスト
+        env:
+          PYTHONUTF8: "1"
+        run: python tests/test_model_pxr.py

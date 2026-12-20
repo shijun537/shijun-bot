@@ -27,6 +27,16 @@ bot.py の初回起動のときに、配布元（pxr-mahjong の GitHub Releases
 - lisbun/lisjong-arena（MIT）の docs/riichilab-self-history.md: RiichiLab の対局履歴 API と牌譜の URL の形を知るために読みました。コードは写していません。
 - smly/RiichiEnv（Apache-2.0）: 牌譜の再生（MjaiReplay）を pip で入る riichienv パッケージから使います。
 
+## pxr 型のモデル（training/model_pxr.py）
+
+- pxr-mahjong（Shintaro Minami 氏、https://github.com/ShintaroMinami/pxr-mahjong 、コードは MIT License）の
+  「PxR（player × river）」の考え方を参考に、このリポジトリの入力と出力に合わせて書き直したものです。
+  参考にした点: 河の牌を1枚ずつのセルとして持つこと、「席 × 牌の種類」の読み取りトークンが河に注意を向けること、
+  萬筒索を区別しない牌どうしの関係を注意の足し算に使うこと、手の牌と読み取りトークンを合わせた自己注意。
+  コードは写しておらず、大きさ・特徴・出力の形もこのリポジトリ用です。
+- pxr-mahjong の学習済みの重み（CC BY-NC 4.0）は使っていません。形が違うので読み込むこともできません。
+- pxr-mahjong の MIT License の表示: Copyright (c) 2026 Shintaro Minami
+
 ## このリポジトリのコード
 
 bot.py、pxr_agent.py、training/、tests/、tools/、docs/、.github/ は shijun-bot のために書いたコードで、pxr-mahjong のコードは含みません。
