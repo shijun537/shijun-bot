@@ -82,11 +82,13 @@ def parse_meta(blob):
 
 
 def _work(args):
-    game_id, events, seed, p2, p3 = args
+    game_id, events, seed, p2, p3, reasons = args
     rng = random.Random(seed)
 
     def depth2(seat, ky, rec):
         s = rec["sh_before"]
+        if reasons:  # 理由を調べるとき: 立直のない場面で受け入れ最大を外した打牌は全部、ほかは1向聴の2割
+            return (not rec["is_best"] and rec["others_riichi"] == 0) or (s == 1 and rng.random() < 0.2)
         return s == 1 or (s == 2 and rng.random() < p2) or (s >= 3 and rng.random() < p3)
 
     recs, bad = [], 0
@@ -108,6 +110,8 @@ def main(argv=None):
     ap.add_argument("--p2", type=float, default=0.25, help="2向聴の場面で2手先まで調べる割合")
     ap.add_argument("--p3", type=float, default=0.03, help="3向聴以上の場面で2手先まで調べる割合")
     ap.add_argument("--seed", type=int, default=20261220)
+    ap.add_argument("--reasons", action="store_true",
+                    help="外れの理由を調べる設定（外れは全部2手先まで計算し、上位ボットのいる対局を先に調べる）")
     ap.add_argument("--workers", type=int, default=os.cpu_count() or 1)
     ap.add_argument("--out", type=Path, default=ROOT / "out" / "tile_efficiency")
     args = ap.parse_args(argv)
@@ -165,12 +169,18 @@ def main(argv=None):
     rng = random.Random(args.seed)
     pick = sorted(games)
     rng.shuffle(pick)
-    pick = set(pick[:args.games])
+    if args.reasons:  # 上位ボットが1体でもいる対局を先に
+        pick.sort(key=lambda g: not any(n in top for n in (games[g][0] or [])))
+    order = {g: i for i, g in enumerate(pick[:args.games])}
+    pick = set(order)
 
-    def jobs():
+    def jobs():  # ZIP の中の順ではなく、選んだ順に調べる（時間切れでも上位の対局が先に入るように）
+        chosen = {}
         for gid, ev in iter_games(args.zip):
             if gid in pick:
-                yield gid, ev, rng.randrange(1 << 30), args.p2, args.p3
+                chosen[gid] = ev
+        for gid in sorted(chosen, key=order.get):
+            yield gid, chosen.pop(gid), rng.randrange(1 << 30), args.p2, args.p3, args.reasons
 
     t1 = time.time()
     n_games = n_dec = 0

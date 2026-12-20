@@ -14,7 +14,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from tileeff import Analyzer, best_discards  # noqa: E402
-from tileeff.tiles import N_TILES, mjai_to_tile  # noqa: E402
+from tileeff.tiles import N_TILES, counts_to_str, mjai_to_tile, tile_name  # noqa: E402
 
 WINDS = {"E": 27, "S": 28, "W": 29, "N": 30}
 DRAGONS = (31, 32, 33)
@@ -58,6 +58,9 @@ class Kyoku:
 
     def __init__(self, e):
         self.hands = [[0] * N_TILES for _ in range(4)]
+        self.reds = [[0] * N_TILES for _ in range(4)]   # 手牌にある赤5の枚数（5の位置だけ使う）
+        self.meld_tiles = [[] for _ in range(4)]         # 副露・暗槓した牌
+        self.river = [set() for _ in range(4)]           # 自分の河（フリテンの判定用）
         self.hidden = [False] * 4
         for s, tehai in enumerate(e["tehais"]):
             for p in tehai:
@@ -65,6 +68,8 @@ class Kyoku:
                     self.hidden[s] = True
                 else:
                     self.hands[s][mjai_to_tile(p)] += 1
+                    if p.endswith("r"):
+                        self.reds[s][mjai_to_tile(p)] += 1
         self.melds = [0] * 4
         self.open_melds = [False] * 4           # チー・ポン・明槓をしたか（暗槓だけなら門前）
         self.visible = [0] * N_TILES            # 誰から見ても見えている牌（河・副露・ドラ表示牌）
@@ -106,6 +111,8 @@ def decisions(events, depth2=None, game_id=""):
         if t == "tsumo":
             if e.get("pai", "?") != "?":
                 k.hands[a][mjai_to_tile(e["pai"])] += 1
+                if e["pai"].endswith("r"):
+                    k.reds[a][mjai_to_tile(e["pai"])] += 1
             else:
                 k.hidden[a] = True
         elif t == "dahai":
@@ -116,6 +123,9 @@ def decisions(events, depth2=None, game_id=""):
                     yield rec
             if not k.hidden[a]:
                 k.hands[a][tile] -= 1
+                if e["pai"].endswith("r"):
+                    k.reds[a][tile] -= 1
+            k.river[a].add(tile)
             k.visible[tile] += 1
             k.discards[a] += 1
             k.safe[a].add(tile)
@@ -131,19 +141,26 @@ def decisions(events, depth2=None, game_id=""):
             for p in e["consumed"]:
                 tt = mjai_to_tile(p)
                 k.hands[a][tt] -= 1
+                k.reds[a][tt] -= p.endswith("r")
                 k.visible[tt] += 1
+                k.meld_tiles[a].append(tt)
+            k.meld_tiles[a].append(mjai_to_tile(e["pai"]))
             k.melds[a] += 1
             k.open_melds[a] = True
         elif t == "ankan":
             for p in e["consumed"]:
                 tt = mjai_to_tile(p)
                 k.hands[a][tt] -= 1
+                k.reds[a][tt] -= p.endswith("r")
                 k.visible[tt] += 1
+                k.meld_tiles[a].append(tt)
             k.melds[a] += 1
         elif t == "kakan":
             tt = mjai_to_tile(e["pai"])
             k.hands[a][tt] -= 1
+            k.reds[a][tt] -= e["pai"].endswith("r")
             k.visible[tt] += 1
+            k.meld_tiles[a].append(tt)
         elif t == "dora":
             k._add_dora(e.get("dora_marker"))
         elif t in ("hora", "ryukyoku", "end_kyoku"):
@@ -189,6 +206,21 @@ def _record(k: Kyoku, seat: int, tile: int, e, kyoku_no, game_id, depth2):
         rec["safe"] = all(tile in sv for sv in safe_vs)
         rec["best_safe"] = any(all(b in sv for sv in safe_vs) for b in best)
         rec["any_safe"] = any(all(o.discard in sv for sv in safe_vs) for o in opts)
+    if not rec["is_best"]:
+        _value_reasons(k, seat, tile, e, hand, best, rec)
+        if s_min == 0 and act.shanten == 0:
+            # 待ちの質: 受け入れ最大の待ちがどれもフリテンで、実際の待ちはフリテンでない
+            riv = k.river[seat] | {tile}
+            rec["furiten_avoid"] = (all(any(w in (k.river[seat] | {b}) for w in by_tile[b].ukeire.tiles) for b in best)
+                                    and not any(w in riv for w in act.ukeire.tiles))
+        if s_min == 0 and act.shanten == 0:
+            # 么九牌の待ち: 実際の待ちは全部么九牌（1・9・字牌）で、受け入れ最大の待ちはそうでない
+            yao = set((0, 8, 9, 17, 18, 26) + tuple(range(27, 34)))
+            rec["yaochu_wait"] = (bool(act.ukeire.tiles) and all(w in yao for w in act.ukeire.tiles)
+                                  and not all(all(w in yao for w in by_tile[b].ukeire.tiles) for b in best))
+        rec["hand"] = counts_to_str(hand) + (f" +{k.melds[seat]}副露" if k.melds[seat] else "")
+        rec["act_name"] = tile_name(tile)
+        rec["best_names"] = [tile_name(b) for b in sorted(best)]
     if depth2 is not None and s_min >= 1 and depth2(seat, kyoku_no, rec):
         opts2 = an.discards(hand, depth=2)
         by2 = {o.discard: o for o in opts2}
@@ -201,6 +233,9 @@ def _record(k: Kyoku, seat: int, tile: int, e, kyoku_no, game_id, depth2):
         rec["nu_best"] = max(nu)
         # 2手先の受け入れだけで見た最善（1手先の受け入れは問わない、向聴数は保つ）
         rec["is_best_nu"] = act.shanten == s_min and abs((by2[tile].next_ukeire or 0.0) - max(nu)) < 1e-9
+        # 受け入れ最大の牌より、2手先の受け入れが多い牌を切ったか
+        nub = max((by2[b].next_ukeire or 0.0) for b in best)
+        rec["nu_over_best"] = act.shanten == s_min and (by2[tile].next_ukeire or 0.0) > nub + 1e-9
         if s_min == 1:
             gs = [o.good_shape_rate for o in keep2 if o.good_shape_rate is not None]
             rec["gs"] = by2[tile].good_shape_rate
@@ -209,3 +244,32 @@ def _record(k: Kyoku, seat: int, tile: int, e, kyoku_no, game_id, depth2):
             gsb = [by2[b].good_shape_rate for b in best if by2[b].good_shape_rate is not None]
             rec["gs_of_best"] = max(gsb) if gsb else None
     return rec
+
+
+def _value_reasons(k: Kyoku, seat: int, tile: int, e, hand, best, rec):
+    """受け入れ最大を外した打牌が、打点（ドラ・赤・タンヤオ・染め手・役牌）の方を向いていたか。"""
+    def value_tile(t):  # ドラか、切ると必ず赤5を切ることになる5
+        return t in k.dora or (k.reds[seat][t] > 0 and k.reds[seat][t] >= hand[t])
+
+    act_red = e["pai"].endswith("r")
+    # 受け入れ最大の牌が全部ドラ・赤で、実際はそれ以外を切った（どれかがドラでなければ、ドラを残しつつ最大にできた）
+    rec["keep_value"] = (all(value_tile(b) for b in best)
+                         and not (tile in k.dora or act_red))
+    yakuhai = set(DRAGONS) | {k.bakaze, k.jikaze[seat]}
+    rec["yakuhai_keep"] = (all(b in yakuhai and hand[b] >= 2 for b in best)
+                           and not (tile in yakuhai and hand[tile] >= 2))
+    # タンヤオ: 実際の打牌の後のほうが么九牌が少なく、副露に么九牌がない
+    yao = (0, 8, 9, 17, 18, 26) + tuple(range(27, 34))
+    melds_ok = not any(t in yao for t in k.meld_tiles[seat])
+
+    def yao_after(t):
+        return sum(hand[y] for y in yao) - (t in yao)
+    rec["tanyao"] = melds_ok and yao_after(tile) < min(yao_after(b) for b in best)
+    # 染め手: 一番多い色と字牌で9枚以上、副露もその色か字牌だけ、実際は他の色を切り、最大の牌はその色か字牌
+    per = [sum(hand[i * 9:(i + 1) * 9]) + sum(1 for t in k.meld_tiles[seat] if i * 9 <= t < (i + 1) * 9)
+           for i in range(3)]
+    d = max(range(3), key=lambda i: per[i])
+    honors = sum(hand[27:]) + sum(1 for t in k.meld_tiles[seat] if t >= 27)
+    in_d = lambda t: t >= 27 or d * 9 <= t < (d + 1) * 9  # noqa: E731
+    rec["flush"] = (per[d] + honors >= 9 and all(in_d(t) for t in k.meld_tiles[seat])
+                    and not in_d(tile) and all(in_d(b) for b in best))
