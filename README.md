@@ -1,7 +1,7 @@
 # shijun-oshijong-ai
 
 自前の麻雀AI（4人打ちの立直麻雀）を育てるためのリポジトリです。
-麻雀AIの対戦場 [RiichiLab](https://riichi.dev) のランク戦に出しているボット「shijun-bot」も、ここから動かしています。
+麻雀AIの対戦場 [RiichiLab](https://riichi.dev) のランク戦に出しているボット「shijun-oshijong-ai」（ボットID 918、2026-12-20 に shijun-bot から改名）も、ここから動かしています。
 
 ## いまの形（2026年12月20日）
 
@@ -10,9 +10,9 @@
 | 自前のAI（本線） | RiichiLab の公開牌譜（2026-12-13 以降、CC BY 4.0）の手をまねる教師あり学習（`training/`）。最終順位と局の収支も一緒に予測させる学習を、プルリクエスト #9 で試しています |
 | 学習する場所 | 手元の Windows PC と GPU（RTX 4060 など）。GitHub Actions でも CPU で小さく試せます |
 | 強さの測り方 | 簡単なルールのボット・ツモ切り・ひとつ前の自分・pxr-mahjong と打ち比べます。ランク戦の成績は、モデルの版ごとに分けて集計します |
-| ランク戦のボット shijun-bot | 判断はまだ pxr-mahjong（Shintaro Minami 氏、重みは CC BY-NC 4.0）に任せています。ルールは天鳳ルール（4人・東南戦・赤あり）です。自前のAIが育ったら切り替えます |
+| ランク戦のボット shijun-oshijong-ai | 判断はまだ pxr-mahjong（Shintaro Minami 氏、重みは CC BY-NC 4.0）に任せています。ルールは天鳳ルール（4人・東南戦・赤あり）です。自前のAIが育ったら切り替えます |
 | 自己対戦 | ホロじゃんのランク戦ルールに近い対局環境を、プルリクエスト #7 で準備しています |
-| 毎日の自動実行 | GitHub Actions が毎日 10:30（日本時間）に、shijun-bot の成績と前日ぶんの牌譜を作ります |
+| 毎日の自動実行 | GitHub Actions が毎日 10:30（日本時間）に、ランク戦のボットの成績と前日ぶんの牌譜を作ります |
 | ランク戦の実行 | 手元の Windows PC のタスクスケジューラで、決まった時刻に打ちます。GitHub Actions からは手動で打てます |
 
 ## 自前のAIを育てる
@@ -31,7 +31,7 @@ python tools/bot_history.py --bot-id 918 --versions docs/model_versions.csv   # 
 - 手本にするのは、各局で最終順位が上位2人だった席の手です（RiichiLab には弱いボットも混ざるため）。
 - 平均順位の差が標準誤差の2倍より小さいうちは、強くなったとは言えません。数百局が目安です。
 
-## ランク戦のボット shijun-bot
+## ランク戦のボット shijun-oshijong-ai
 
 動かし方は [docs/BOT.md](docs/BOT.md) にあります。要点は次のとおりです。
 
@@ -44,7 +44,7 @@ python tools/bot_history.py --bot-id 918 --versions docs/model_versions.csv   # 
 
 | ワークフロー | いつ動くか | すること |
 |---|---|---|
-| data | 毎日 10:30（日本時間）と手動 | shijun-bot の成績（30日残す）と、前日ぶんの学習用の牌譜（1日だけ残す）を作ります。手動では、CPU での試し学習と pxr との打ち比べもできます |
+| data | 毎日 10:30（日本時間）と手動 | ランク戦のボットの成績（30日残す）と、前日ぶんの学習用の牌譜（1日だけ残す）を作ります。手動では、CPU での試し学習と pxr との打ち比べもできます |
 | eval | 手動 | data の試し学習で作ったモデルを、ルールのボット・ツモ切り・pxr・旧版と打ち比べます |
 | ranked | 手動 | ランク戦を打ちます。トークンはリポジトリの Secrets（`RIICHILAB_TOKEN`）からだけ読みます |
 | test | プルリクエストと main への push | 道具と学習のテストと、模擬サーバーでボットに反則が出ないかを確かめます（トークン不要） |

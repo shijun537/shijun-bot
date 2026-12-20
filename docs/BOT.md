@@ -1,6 +1,6 @@
-# ランク戦のボット shijun-bot を動かす
+# ランク戦のボット shijun-oshijong-ai を動かす
 
-RiichiLab（https://riichi.dev）の4人打ちランク戦（天鳳ルール・東南戦）に出しているボット「shijun-bot」の動かし方です。
+RiichiLab（https://riichi.dev）の4人打ちランク戦（天鳳ルール・東南戦）に出しているボット「shijun-oshijong-ai」（ボットID 918、2026-12-20 に shijun-bot から改名）の動かし方です。
 いまの判断役は Shintaro Minami 氏の [pxr-mahjong](https://github.com/ShintaroMinami/pxr-mahjong) で、自前のAIが育ったら切り替える予定です。
 使っているモデルと切り替えた時刻は [model_versions.csv](model_versions.csv) に記録しています。
 
@@ -104,7 +104,7 @@ export RIICHILAB_TOKEN="ここにトークン"
 
 ## 6. 対局する
 
-shijun-bot はすでに検証に合格して active なので、そのままランク戦に出られます。
+shijun-oshijong-ai はすでに検証に合格して active なので、そのままランク戦に出られます。
 
 ```
 python bot.py --ranked
@@ -133,9 +133,9 @@ python bot.py --ranked
    powershell -ExecutionPolicy Bypass -File .\register_ranked_task.ps1
    ```
 
-   毎日 3:00・9:00・15:00・21:00 に4試合ずつ打つタスク「shijun-bot ranked」ができます。時刻と試合数は `-Times 09:00,21:00 -Games 2` のように変えられます。
+   毎日 3:00・9:00・15:00・21:00 に4試合ずつ打つタスク「shijun-oshijong-ai ranked」ができます。時刻と試合数は `-Times 09:00,21:00 -Games 2` のように変えられます。
 
-3. すぐ試すときは `Start-ScheduledTask -TaskName 'shijun-bot ranked'` を実行し、Ubuntu の `~/shijun-bot/bot.log` を見ます。
+3. すぐ試すときは `Start-ScheduledTask -TaskName 'shijun-oshijong-ai ranked'` を実行し、Ubuntu の `~/shijun-bot/bot.log` を見ます。
 
 - トークンは、タスクが動くたびにユーザー環境変数から読み、その回だけ Ubuntu に渡します。スクリプトにもタスクにも書き込みません。ただし、ユーザー環境変数はこの Windows アカウントでログオンできる人なら見られます。
 - 前の回が終わっていないときは、次の回を飛ばします。PC が止まっていた時刻の回は、つけたときに1回だけ動きます。

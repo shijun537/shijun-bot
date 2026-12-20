@@ -1,13 +1,13 @@
 ﻿<#
 .SYNOPSIS
-  Windows のタスクスケジューラに「決まった時刻に shijun-bot でランク戦を打つ」タスクを登録します。
+  Windows のタスクスケジューラに「決まった時刻にボット shijun-oshijong-ai でランク戦を打つ」タスクを登録します。
 
 .DESCRIPTION
   ボットは WSL2 の Ubuntu の中で動かします（pxr-mahjong に Windows 用の配布物が無いため）。
   トークンは、タスクが動くたびに Windows のユーザー環境変数 RIICHILAB_TOKEN から読み、
   その回だけ WSLENV で Ubuntu に渡します。スクリプトにもタスクにもトークンは書き込みません。
 
-  先に README の手順 1〜4 で、WSL2 の Ubuntu に shijun-bot と .venv を用意しておいてください。
+  先に README の手順 1〜4 で、WSL2 の Ubuntu の shijun-bot フォルダに、ボットと .venv を用意しておいてください。
 
 .EXAMPLE
   # 既定: 毎日 3:00・9:00・15:00・21:00 に4試合ずつ
@@ -26,7 +26,7 @@ param(
     [int]$Games = 4,                                          # 1回に打つ試合数
     [string]$Distro = "Ubuntu-24.04",                         # WSL のディストリビューション名（wsl -l で確認）
     [string]$RepoDir = "~/shijun-bot",                        # Ubuntu の中の shijun-bot フォルダ
-    [string]$TaskName = "shijun-bot ranked",
+    [string]$TaskName = "shijun-oshijong-ai ranked",
     [switch]$Remove
 )
 $ErrorActionPreference = "Stop"
@@ -78,7 +78,7 @@ $settings = New-ScheduledTaskSettingsSet `
     -ExecutionTimeLimit (New-TimeSpan -Hours 3) `
     -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
 Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $triggers -Settings $settings `
-    -Description "shijun-bot で RiichiLab のランク戦を打つ（$Games 試合ずつ）" -Force | Out-Null
+    -Description "shijun-oshijong-ai で RiichiLab のランク戦を打つ（$Games 試合ずつ）" -Force | Out-Null
 
 Write-Host "タスク「$TaskName」を登録しました: 毎日 $($Times -join '・') に $Games 試合ずつ。"
 Write-Host "すぐ試すとき: Start-ScheduledTask -TaskName '$TaskName'"
