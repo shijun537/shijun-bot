@@ -10,3 +10,4 @@ data/
 runs/
 build/
 .venv-*/
+out/
