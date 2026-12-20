@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
-from research.tile_efficiency import analyze, report  # noqa: E402
+from research.tile_efficiency import analyze, meta, report  # noqa: E402
 from research.tile_efficiency.replay import decisions, dora_of, final_ranks  # noqa: E402
 from tileeff import analyze as tileeff_analyze  # noqa: E402
 from tileeff.tiles import parse_tiles  # noqa: E402
@@ -102,6 +102,15 @@ def test_random_games_and_pipeline():
         assert devs and all(r.get("d2") and "tanyao" in r and "hand" in r for r in devs)
         report.main(["--out", str(out2)])
         assert "分類: 打点" in (out2 / "results.md").read_text()
+        out3 = d / "out3"
+        analyze.main(["--zip", str(z), "--games", "4", "--min-games", "1", "--top", "2", "--workers", "2",
+                      "--out", str(out3), "--no-depth2", "--rank-zip", str(z)])
+        assert not any(json.loads(x).get("d2") for x in gzip.open(out3 / "decisions.jsonl.gz", "rt"))
+        bots = json.loads((out3 / "bots.json").read_text())["bots"]
+        assert all(b["other_day_avg_rank"] == b["avg_rank"] for b in bots)  # 同じ ZIP なので同じ
+        meta.main(["--out", str(out3), "--min-decisions", "10"])
+        m = json.loads((out3 / "meta.json").read_text())
+        assert m["view1"]["bots"] == 5 and len(m["view1"]["quintiles"]) == 5, m["view1"]
     print("ランダムな対局で一通り: OK")
 
 
