@@ -47,11 +47,13 @@ Ubuntu 24.04 には Python 3.12 が入っています。
 ```
 sudo apt update
 sudo apt install -y python3-venv git
-git clone https://github.com/shijun537/shijun-bot.git
+git clone https://github.com/shijun537/shijun-oshijong-ai.git shijun-bot
 cd shijun-bot
 ```
 
-リポジトリが非公開のときは GitHub へのサインインが必要です。`sudo apt install -y gh` で GitHub CLI を入れ、`gh auth login` のあと `gh repo clone shijun537/shijun-bot` で取ってきてください。
+リポジトリが非公開のときは GitHub へのサインインが必要です。`sudo apt install -y gh` で GitHub CLI を入れ、`gh auth login` のあと `gh repo clone shijun537/shijun-oshijong-ai shijun-bot` で取ってきてください。
+
+リポジトリの名前は shijun-bot から shijun-oshijong-ai に変わりましたが、手元のフォルダ名は `shijun-bot` のままで使います（このあとの手順と、タスクスケジューラの設定もこの名前が前提です）。前の名前で取ってきたフォルダもそのまま動きます。取ってくる先を新しい名前にそろえるときは、フォルダの中で `git remote set-url origin https://github.com/shijun537/shijun-oshijong-ai.git` を実行します。
 
 （プルリクエストをマージする前に試すときは、続けて `git checkout pxr-bot` を実行します。）
 
