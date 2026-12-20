@@ -97,7 +97,7 @@ def dora_bucket(n):
     return "0枚" if n == 0 else "1枚" if n == 1 else "2枚以上"
 
 
-def collect(path, examples=None, pushfold=None):
+def collect(path, examples=None, pushfold=None, situation=None, reading=None):
     groups = defaultdict(lambda: defaultdict(Rate))
     dev = defaultdict(lambda: defaultdict(Rate))
     for line in gzip.open(path, "rt", encoding="utf-8"):
@@ -124,6 +124,20 @@ def collect(path, examples=None, pushfold=None):
             if r.get("d2"):
                 m["is_best2"].add(g, r["is_best2"])
                 m["is_best_nu"].add(g, r["is_best_nu"])
+
+        # 点数状況: 立直のない場面で、局の始めの順位とオーラスかどうかごとの一致率と、外れのうち打点に寄せた割合
+        if situation is not None and not defend and "place" in r and "last_kyoku" in r:
+            key = (r["tier"], "オーラス" if r["last_kyoku"] else "それ以外", r["place"])
+            situation[key]["受け入れ最大"].add(g, r["is_best"])
+            if not r["is_best"] and "tanyao" in r:
+                situation[key]["外れのうち打点"].add(g, any(r.get(k) for k, _ in VALUE))
+
+        # 立直前の読み: 立直していない相手が本当はテンパイの場面で、受け入れ最大の牌が当たり牌かどうかで一致率を比べる
+        if reading is not None and not defend and r.get("dama_tenpai"):
+            danger = "最大の牌がどれも当たり牌" if r["best_danger"] else (
+                "最大の牌の一部が当たり牌" if r["best_any_danger"] else "最大の牌は当たり牌でない")
+            reading[(r["tier"], sh_bucket(r["sh_before"]), danger)]["受け入れ最大"].add(g, r["is_best"])
+            reading[(r["tier"], sh_bucket(r["sh_before"]), danger)]["当たり牌を切った"].add(g, r["act_danger"])
 
         # 押し引き: 他家の立直を受け、現物はあるが受け入れ最大の牌はどれも現物でない（押すか降りるかが分かれる）場面
         if pushfold is not None and defend and r.get("any_safe") and not r.get("best_safe") and "n_dora" in r:
@@ -184,7 +198,9 @@ def main(argv=None):
     args = ap.parse_args(argv)
     examples = []
     pushfold = defaultdict(lambda: defaultdict(Rate))
-    groups, dev = collect(args.out / "decisions.jsonl.gz", examples, pushfold)
+    situation = defaultdict(lambda: defaultdict(Rate))
+    reading = defaultdict(lambda: defaultdict(Rate))
+    groups, dev = collect(args.out / "decisions.jsonl.gz", examples, pushfold, situation, reading)
     res = {f"{a}|{b}": {m: r.result() for m, r in ms.items()} for (a, b), ms in groups.items()}
     devres = {f"{a}|{b}": {m: r.result() for m, r in ms.items()} for (a, b), ms in dev.items()}
     (args.out / "results.json").write_text(json.dumps({"groups": res, "deviations": devres}, ensure_ascii=False,
@@ -217,6 +233,25 @@ def main(argv=None):
         res_pf = {f"{t}|{sh}|{db}": {m: x.result() for m, x in ms.items()} for (t, sh, db), ms in pushfold.items()}
         data = json.loads((args.out / "results.json").read_text(encoding="utf-8"))
         data["pushfold"] = res_pf
+        (args.out / "results.json").write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+    extra = {}
+    if situation:
+        lines += ["", "点数状況: 立直のない場面で、局の始めの順位とオーラスかどうかごとに、受け入れ最大を切った割合と、外れのうち打点に寄せた割合", "",
+                  "| 強さ | 局 | 局の始めの順位 | 場面数 | 受け入れ最大 | 外れのうち打点 |", "|---|---|---|---:|---|---|"]
+        for (tier, last, place), ms in sorted(situation.items()):
+            a, v = ms["受け入れ最大"].result(), ms["外れのうち打点"].result()
+            lines.append(f"| {tier} | {last} | {place}位 | {a['n']} | {fmt(a)} | {fmt(v)} |")
+        extra["situation"] = {f"{t}|{l}|{p}": {m: x.result() for m, x in ms.items()} for (t, l, p), ms in situation.items()}
+    if reading:
+        lines += ["", "立直前の読み: 立直していない相手が本当はテンパイ（フリテンを除く）の場面。受け入れ最大の牌が当たり牌のとき、切るのを避けているか", "",
+                  "| 強さ | 向聴数 | 受け入れ最大の牌 | 場面数 | 受け入れ最大を切った | 当たり牌を切った |", "|---|---|---|---:|---|---|"]
+        for (tier, sh, danger), ms in sorted(reading.items()):
+            a, d = ms["受け入れ最大"].result(), ms["当たり牌を切った"].result()
+            lines.append(f"| {tier} | {sh} | {danger} | {a['n']} | {fmt(a)} | {fmt(d)} |")
+        extra["reading"] = {f"{t}|{sh}|{d}": {m: x.result() for m, x in ms.items()} for (t, sh, d), ms in reading.items()}
+    if extra:
+        data = json.loads((args.out / "results.json").read_text(encoding="utf-8"))
+        data.update(extra)
         (args.out / "results.json").write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
     if examples:
         import random

@@ -180,6 +180,10 @@ def _work(args):
             recs.append(r)
     except Exception as e:  # 読めない対局は飛ばして数える
         return game_id, [], repr(e)[:200], []
+    if recs:  # その対局の最後の局（オーラス）の印
+        last = max(r["ky"] for r in recs)
+        for r in recs:
+            r["last_kyoku"] = r["ky"] == last
     return game_id, recs, None, kyoku_outcomes(events)
 
 

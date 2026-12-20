@@ -78,6 +78,21 @@ def test_small_game():
         pf = report.defaultdict(lambda: report.defaultdict(report.Rate))
         report.collect(path, [], pf)
         assert pf[("top", "1", "1枚")]["降り"].result()["p"] == 1.0, dict(pf)
+    # 席1が立直せずに 6p・9p 待ちでテンパイ。席0の受け入れ最大は 9m と 9p で、9p は当たり牌
+    t1 = ["1m", "2m", "3m", "4m", "5m", "6m", "7s", "8s", "9s", "S", "S", "7p", "8p"]
+    ev4 = [ev[0], dict(ev[1], tehais=[tehai, t1, other, other]),
+           {"type": "tsumo", "actor": 0, "pai": "E"}, {"type": "dahai", "actor": 0, "pai": "9m", "tsumogiri": False},
+           {"type": "end_kyoku"}, {"type": "end_game"}]
+    r = list(decisions(ev4))[0]
+    assert (r["dama_tenpai"] == 1 and r["best_any_danger"] and not r["best_danger"] and not r["act_danger"]
+            and r["place"] == 1 and r["round"] == "E1"), r
+    # 9p が席1の河にあればフリテンなので数えない
+    ev5 = [ev[0], dict(ev[1], tehais=[tehai, t1, other, other]),
+           {"type": "tsumo", "actor": 1, "pai": "9p"}, {"type": "dahai", "actor": 1, "pai": "9p", "tsumogiri": True},
+           {"type": "tsumo", "actor": 0, "pai": "E"}, {"type": "dahai", "actor": 0, "pai": "9m", "tsumogiri": False},
+           {"type": "end_kyoku"}, {"type": "end_game"}]
+    r = [x for x in decisions(ev5) if x["seat"] == 0][0]
+    assert r["dama_tenpai"] == 0, r
     print("手で書いた1局: OK")
 
 
