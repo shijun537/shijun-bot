@@ -137,6 +137,7 @@ WSL2 の Ubuntu でも同じ手順で動きます（仮想環境は `python3 -m 
 | ひとつ前の自分 | `python -m training.evaluate --candidate runs/v2/best.pt --opponent runs/v1/best.pt --games 400` | 2.5 より小さければ新しい版が強い |
 | ランク戦の成績 | `python tools/bot_history.py --bot-id 918 --versions docs/model_versions.csv` | 版ごとの平均順位と4位率 |
 
+- GitHub Actions の「eval」ワークフローでも打ち比べられます。data ワークフローの試し学習が残したモデルを実行ID で指定し、相手に rule・tsumogiri・pxr・別の実行ID（旧版）を選びます。
 - `--opponent tsumogiri` は、ツモ切りだけをする一番弱い基準です。
 - 平均順位の差が標準誤差（± の数字）の2倍より小さいうちは、強くなったとは言えません。数百局が目安です。
 - ランク戦で使うモデルを切り替えたら、`docs/model_versions.csv` に切り替えた時刻と名前を1行足します。毎日の data ワークフローが版ごとに分けて集計します。
