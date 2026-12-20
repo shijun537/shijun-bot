@@ -62,6 +62,22 @@ def test_small_game():
     r = list(decisions(ev2))[0]
     assert (not r["is_best"] and r["keeps"] and r["sh_before"] == 0 and r["yaochu_wait"]
             and (r["uk"], r["uk_best"]) == (2, 3) and r["best_names"] == ["4z"]), r
+    # 他家（席1）の立直を受けて、席1の現物（宣言牌の 4p）を切る → 押し引きの記録。ドラは 2s（表示牌 1s）が1枚
+    ev3 = [ev[0], dict(ev[1], tehais=[tehai, other, other, other], dora_marker="1s"),
+           {"type": "tsumo", "actor": 0, "pai": "E"}, {"type": "dahai", "actor": 0, "pai": "9m", "tsumogiri": False},
+           {"type": "tsumo", "actor": 1, "pai": "?"}, {"type": "reach", "actor": 1},
+           {"type": "dahai", "actor": 1, "pai": "4p", "tsumogiri": True}, {"type": "reach_accepted", "actor": 1},
+           {"type": "tsumo", "actor": 0, "pai": "4p"}, {"type": "dahai", "actor": 0, "pai": "4p", "tsumogiri": True},
+           {"type": "end_kyoku"}, {"type": "end_game"}]
+    r = list(decisions(ev3))[1]
+    assert r["others_riichi"] == 1 and r["safe"] and r["any_safe"] and r["n_dora"] == 1, r
+    with tempfile.TemporaryDirectory() as d:
+        path = Path(d) / "decisions.jsonl.gz"
+        with gzip.open(path, "wt") as f:
+            f.write(json.dumps(dict(r, name="a", tier="top", rank=1, best_safe=False)) + "\n")
+        pf = report.defaultdict(lambda: report.defaultdict(report.Rate))
+        report.collect(path, [], pf)
+        assert pf[("top", "1", "1枚")]["降り"].result()["p"] == 1.0, dict(pf)
     print("手で書いた1局: OK")
 
 

@@ -60,6 +60,7 @@ class Kyoku:
         self.hands = [[0] * N_TILES for _ in range(4)]
         self.reds = [[0] * N_TILES for _ in range(4)]   # 手牌にある赤5の枚数（5の位置だけ使う）
         self.meld_tiles = [[] for _ in range(4)]         # 副露・暗槓した牌
+        self.meld_reds = [0] * 4                         # 副露・暗槓に入った赤5の枚数
         self.river = [set() for _ in range(4)]           # 自分の河（フリテンの判定用）
         self.hidden = [False] * 4
         for s, tehai in enumerate(e["tehais"]):
@@ -142,9 +143,11 @@ def decisions(events, depth2=None, game_id=""):
                 tt = mjai_to_tile(p)
                 k.hands[a][tt] -= 1
                 k.reds[a][tt] -= p.endswith("r")
+                k.meld_reds[a] += p.endswith("r")
                 k.visible[tt] += 1
                 k.meld_tiles[a].append(tt)
             k.meld_tiles[a].append(mjai_to_tile(e["pai"]))
+            k.meld_reds[a] += e["pai"].endswith("r")
             k.melds[a] += 1
             k.open_melds[a] = True
         elif t == "ankan":
@@ -152,6 +155,7 @@ def decisions(events, depth2=None, game_id=""):
                 tt = mjai_to_tile(p)
                 k.hands[a][tt] -= 1
                 k.reds[a][tt] -= p.endswith("r")
+                k.meld_reds[a] += p.endswith("r")
                 k.visible[tt] += 1
                 k.meld_tiles[a].append(tt)
             k.melds[a] += 1
@@ -159,6 +163,7 @@ def decisions(events, depth2=None, game_id=""):
             tt = mjai_to_tile(e["pai"])
             k.hands[a][tt] -= 1
             k.reds[a][tt] -= e["pai"].endswith("r")
+            k.meld_reds[a] += e["pai"].endswith("r")
             k.visible[tt] += 1
             k.meld_tiles[a].append(tt)
         elif t == "dora":
@@ -202,6 +207,10 @@ def _record(k: Kyoku, seat: int, tile: int, e, kyoku_no, game_id, depth2):
         "best_yakuhai_pair": any(b in yakuhai and hand[b] >= 2 for b in best),
         "honor": tile >= 27,
     }
+    if others_riichi:
+        # 手の打点の目安: 手牌と副露にあるドラ・赤5の枚数（打牌の前、14枚で数える）
+        rec["n_dora"] = (sum(hand[d] for d in k.dora) + sum(k.meld_tiles[seat].count(d) for d in k.dora)
+                         + sum(k.reds[seat]) + k.meld_reds[seat])
     if safe_vs:
         rec["safe"] = all(tile in sv for sv in safe_vs)
         rec["best_safe"] = any(all(b in sv for sv in safe_vs) for b in best)
@@ -218,6 +227,11 @@ def _record(k: Kyoku, seat: int, tile: int, e, kyoku_no, game_id, depth2):
             yao = set((0, 8, 9, 17, 18, 26) + tuple(range(27, 34)))
             rec["yaochu_wait"] = (bool(act.ukeire.tiles) and all(w in yao for w in act.ukeire.tiles)
                                   and not all(all(w in yao for w in by_tile[b].ukeire.tiles) for b in best))
+        # 孤立した字牌を残した: 受け入れ最大の牌がどれも手に1枚だけの字牌で、実際は数牌を切った
+        if tile < 27 and all(b >= 27 and hand[b] == 1 for b in best):
+            rec["keep_honor"] = ("役牌" if all(b in yakuhai for b in best)
+                                 else "客風" if not any(b in yakuhai for b in best) else "両方")
+            rec["keep_honor_seen"] = min(vis[b] for b in best)  # 0 = まだ1枚も見えていない（生牌）
         rec["hand"] = counts_to_str(hand) + (f" +{k.melds[seat]}副露" if k.melds[seat] else "")
         rec["act_name"] = tile_name(tile)
         rec["best_names"] = [tile_name(b) for b in sorted(best)]

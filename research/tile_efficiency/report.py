@@ -68,7 +68,7 @@ WAIT = (("yaochu_wait", "テンパイで么九牌の待ちを選んだ"),)
 SHAPE = (("nu_over_best", "2手先の受け入れが多い牌を選んだ"), ("gs_over_best", "1向聴で良形になりやすい牌を選んだ"),
          ("furiten_avoid", "フリテンでない待ちを選んだ"))
 CLASSES = ("降り（立直者の現物を切った）", "打点", "么九牌の待ち", "形", "僅差（受け入れが最大の9割以上）",
-           "向聴数を落とした", "どれでもない")
+           "向聴数を落とした", "孤立した字牌を残した", "どれでもない")
 
 
 def reason_class(r):
@@ -88,10 +88,16 @@ def reason_class(r):
         return CLASSES[4]
     if not r["keeps"]:
         return "向聴数を落とした"
+    if r.get("keep_honor"):
+        return "孤立した字牌を残した"
     return "どれでもない"
 
 
-def collect(path, examples=None):
+def dora_bucket(n):
+    return "0枚" if n == 0 else "1枚" if n == 1 else "2枚以上"
+
+
+def collect(path, examples=None, pushfold=None):
     groups = defaultdict(lambda: defaultdict(Rate))
     dev = defaultdict(lambda: defaultdict(Rate))
     for line in gzip.open(path, "rt", encoding="utf-8"):
@@ -119,6 +125,12 @@ def collect(path, examples=None):
                 m["is_best2"].add(g, r["is_best2"])
                 m["is_best_nu"].add(g, r["is_best_nu"])
 
+        # 押し引き: 他家の立直を受け、現物はあるが受け入れ最大の牌はどれも現物でない（押すか降りるかが分かれる）場面
+        if pushfold is not None and defend and r.get("any_safe") and not r.get("best_safe") and "n_dora" in r:
+            key = (r["tier"], sh_bucket(r["sh_before"]), dora_bucket(r["n_dora"]))
+            pushfold[key]["降り"].add(g, bool(r.get("safe")))
+            pushfold[key]["押し"].add(g, r["is_best"])
+
         # 外れを守備（降り）と攻め（打点・么九牌の待ち）の観点で分ける。
         # 立直のない場面は2手先まで計算した場面だけ（形を判定するため）。立直のある場面は全部（形は2手先なしで判定）
         if not r["is_best"] and "tanyao" in r and (defend or r.get("d2") or r["sh_before"] == 0):
@@ -131,6 +143,9 @@ def collect(path, examples=None):
                 rr["重なりあり: " + name].add(g, bool(r.get(k)))
             if defend:
                 rr["重なりあり: 現物を切り、向聴数も落とした（手を崩して降りた）"].add(g, bool(r.get("safe")) and not r["keeps"])
+            for kind in ("役牌", "客風", "両方"):
+                rr[f"重なりあり: 孤立した字牌（{kind}）を残した"].add(g, r.get("keep_honor") == kind)
+            rr["重なりあり: まだ1枚も見えていない字牌を残した"].add(g, bool(r.get("keep_honor")) and r.get("keep_honor_seen") == 0)
             if examples is not None and r["tier"] == "top" and not defend:
                 examples.append({"hand": r["hand"], "cut": r["act_name"], "best": r["best_names"], "turn": r["turn"],
                                  "uk": r["uk"], "uk_best": r["uk_best"], "class": c,
@@ -168,7 +183,8 @@ def main(argv=None):
     ap.add_argument("--out", type=Path, default=ROOT / "out" / "tile_efficiency")
     args = ap.parse_args(argv)
     examples = []
-    groups, dev = collect(args.out / "decisions.jsonl.gz", examples)
+    pushfold = defaultdict(lambda: defaultdict(Rate))
+    groups, dev = collect(args.out / "decisions.jsonl.gz", examples, pushfold)
     res = {f"{a}|{b}": {m: r.result() for m, r in ms.items()} for (a, b), ms in groups.items()}
     devres = {f"{a}|{b}": {m: r.result() for m, r in ms.items()} for (a, b), ms in dev.items()}
     (args.out / "results.json").write_text(json.dumps({"groups": res, "deviations": devres}, ensure_ascii=False,
@@ -191,6 +207,17 @@ def main(argv=None):
     for (tier, defend), ms in sorted(dev.items()):
         for m, x in ms.items():
             lines.append(f"| {tier}・{defend} | {m} | {fmt(x.result())} (n={x.result()['n']}) |")
+    if pushfold:
+        lines += ["", "押し引き: 他家の立直を受け、現物はあるが受け入れ最大の牌はどれも現物でない場面で、現物を切った（降りた）割合",
+                  "（「押し」は受け入れ最大の牌を切った割合。ドラは手牌と副露のドラと赤5の数）", "",
+                  "| 強さ | 向聴数 | ドラ | 場面数 | 降りた | 押した |", "|---|---|---|---:|---|---|"]
+        for (tier, sh, db), ms in sorted(pushfold.items()):
+            f, p = ms["降り"].result(), ms["押し"].result()
+            lines.append(f"| {tier} | {sh} | {db} | {f['n']} | {fmt(f)} | {fmt(p)} |")
+        res_pf = {f"{t}|{sh}|{db}": {m: x.result() for m, x in ms.items()} for (t, sh, db), ms in pushfold.items()}
+        data = json.loads((args.out / "results.json").read_text(encoding="utf-8"))
+        data["pushfold"] = res_pf
+        (args.out / "results.json").write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
     if examples:
         import random
         random.Random(0).shuffle(examples)
