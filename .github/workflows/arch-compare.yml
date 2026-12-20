@@ -1,0 +1,110 @@
+# モデルの型を比べる: 今の畳み込み（conv）と pxr 型（training/model_pxr.py）を、
+# 同じ牌譜・同じ歩数・同じシードで CPU で学習し、ルールの相手・v1（旧版）・お互いと打ち比べます。
+# トークンは使いません。RiichiLab の公開の牌譜（CC BY 4.0）だけを読みます。pxr-mahjong の重みは使いません。
+#
+# 動かし方:
+#   - Actions の画面から手動で（このファイルが main に入ったあと）
+#   - arch-compare/ で始まるブランチに push したとき（main に入る前に試すため。値は下の初期値）
+# 定時の実行はありません。Artifacts には何も残さず（保存の容量を使わない）、結果は実行の Summary とログに出します。
+name: arch-compare
+
+on:
+  workflow_dispatch:
+    inputs:
+      days:
+        description: "牌譜の日数（新しい順）"
+        required: true
+        default: "3"
+      steps:
+        description: "学習の歩数（両方の型で同じ。1歩 = 256 場面）"
+        required: true
+        default: "3000"
+      games:
+        description: "1つの組み合わせの対局数"
+        required: true
+        default: "200"
+      reference_run:
+        description: "v1 として打ち比べる data ワークフローの実行ID（その cpu-run の best.pt）"
+        required: true
+        default: "50630924925"
+  push:
+    branches: ["arch-compare/**"]
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  DAYS: ${{ inputs.days || '3' }}
+  STEPS: ${{ inputs.steps || '3000' }}
+  GAMES: ${{ inputs.games || '200' }}
+  REF_RUN: ${{ inputs.reference_run || '50630924925' }}
+
+jobs:
+  # conv: 今の型を学習し、ルールの相手・v1 と打つ
+  # pxr:  pxr 型と（お互いの対局用に）今の型を同じ設定で学習し、ルールの相手・v1・今の型と打つ
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [conv, pxr]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 入力の確かめ
+        run: |
+          for v in "$DAYS" "$STEPS" "$GAMES" "$REF_RUN"; do
+            case "$v" in (''|*[!0-9]*) echo "::error::日数・歩数・対局数・実行IDは数字で指定してください"; exit 1;; esac
+          done
+      - name: インストール（CPU 用 PyTorch と riichienv）
+        run: |
+          python -m pip install --upgrade pip
+          pip install "torch>=2.15,<2.16" --index-url https://download.pytorch.org/whl/cpu
+          pip install -r requirements-train.txt
+      - name: 牌譜の取得と変換
+        run: |
+          set -o pipefail
+          python tools/download_archives.py --days "$DAYS"
+          python tools/build_dataset.py | tail -5
+          rm -rf data/riichilab/archives
+          echo "4人打ちの局ファイル: $(find data/riichilab/games4p -name '*.json.gz' | wc -l)"
+      - uses: actions/download-artifact@v4
+        with:
+          name: cpu-run-${{ env.REF_RUN }}
+          path: ref
+          run-id: ${{ env.REF_RUN }}
+          github-token: ${{ github.token }}
+      - name: 学習（両方の型で同じ牌譜・歩数・シード）
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -o pipefail
+          archs=conv; [ "$ARCH" = pxr ] && archs="conv pxr"
+          for a in $archs; do
+            python -m training.train --data data/riichilab/games4p --out "runs/$a" --arch "$a" --preset small \
+              --steps "$STEPS" --batch 256 --eval-every 250 --eval-batches 50 --workers 2 --seed 0 | grep -v "^読めなかった"
+          done
+      - name: 打ち比べ（同じ番号の対局は同じ配牌）
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -o pipefail
+          mkdir -p evals
+          opps="rule ref"; [ "$ARCH" = pxr ] && opps="rule ref conv"
+          for o in $opps; do
+            case "$o" in (rule) opp=rule;; (ref) opp=ref/runs/cpu/best.pt;; (*) opp="runs/$o/best.pt";; esac
+            python -m training.evaluate --candidate "runs/$ARCH/best.pt" --opponent "$opp" --games "$GAMES" \
+              --seed 5000 --out "evals/$ARCH-vs-$o.json" | tail -2
+          done
+      - name: まとめ
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          speed=""; [ "$ARCH" = pxr ] && speed=--speed
+          python tools/arch_report.py --runs runs --evals evals $speed --out report.md
+          cat report.md >> "$GITHUB_STEP_SUMMARY"
+          for f in evals/*.json; do echo "== $f"; cat "$f"; done

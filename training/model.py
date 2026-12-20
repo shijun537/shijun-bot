@@ -60,6 +60,23 @@ def features(obs):
     return x, m
 
 
+def build(config):
+    """config（チェックポイントに入っている形）からモデルを作る。arch が "pxr" なら training/model_pxr.py の型。"""
+    config = dict(config)
+    if config.pop("arch", "conv") == "pxr":
+        from training.model_pxr import PxrNet
+        return PxrNet(**config)
+    return PolicyNet(**config)
+
+
+def featurizer(model):
+    """そのモデルが読む特徴を作る関数（pxr 型は河のセルの表が足された形）。"""
+    if getattr(model, "config", {}).get("arch") == "pxr":
+        from training.model_pxr import features_pxr
+        return features_pxr
+    return features
+
+
 def save(path, model, step, extra=None):
     torch.save({"format": "shijun-bot-policy-v1", "config": model.config, "model": model.state_dict(),
                 "step": step, **(extra or {})}, path)
@@ -69,7 +86,7 @@ def load(path, device="cpu"):
     ck = torch.load(path, map_location=device, weights_only=False)
     if ck.get("format") != "shijun-bot-policy-v1":
         raise ValueError(f"{path} は shijun-bot の学習で作ったチェックポイントではありません")
-    model = PolicyNet(**ck["config"]).to(device)
+    model = build(ck["config"]).to(device)
     model.load_state_dict(ck["model"])
     model.eval()
     return model, ck
@@ -80,6 +97,7 @@ class ModelAgent:
 
     def __init__(self, path, device="cpu"):
         self.model, ck = load(path, device)
+        self.featurize = featurizer(self.model)
         self.device = device
         self.step = ck.get("step")
 
@@ -88,7 +106,7 @@ class ModelAgent:
 
     @torch.no_grad()
     def act(self, obs):
-        x, m = features(obs)
+        x, m = self.featurize(obs)
         logits = self.model(torch.from_numpy(x.copy())[None].to(self.device),
                             torch.from_numpy(m)[None].to(self.device))
         action = obs.find_action(int(logits.argmax(1)))

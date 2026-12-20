@@ -25,7 +25,14 @@ from torch.utils.data import DataLoader
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from training.data import DecisionStream, collate, split_files  # noqa: E402
-from training.model import PRESETS, PolicyNet, load, save  # noqa: E402
+from training.model import PRESETS, PolicyNet, featurizer, load, save  # noqa: E402
+
+
+def new_model(arch, preset):
+    if arch == "pxr":
+        from training.model_pxr import PRESETS as PXR_PRESETS, PxrNet
+        return PxrNet(**PXR_PRESETS[preset])
+    return PolicyNet(**PRESETS[preset])
 
 
 @torch.no_grad()
@@ -49,6 +56,8 @@ def main(argv=None):
     ap.add_argument("--data", type=Path, required=True, help="tools/build_dataset.py の出力フォルダ")
     ap.add_argument("--out", type=Path, required=True, help="チェックポイントとログの保存先")
     ap.add_argument("--preset", choices=sorted(PRESETS), default="small", help="モデルの大きさ")
+    ap.add_argument("--arch", choices=["conv", "pxr"], default="conv",
+                    help="モデルの型。conv: 今の畳み込み、pxr: 誰がどの牌を捨てたかを読む型（training/model_pxr.py）")
     ap.add_argument("--init", type=Path, help="この重みから続きを学ぶ（このリポジトリのチェックポイント）")
     ap.add_argument("--learn-from", choices=["all", "top2", "top1"], default="top2",
                     help="どの席の手を手本にするか（初期値 top2: 各局の最終順位が上位2人）")
@@ -77,13 +86,15 @@ def main(argv=None):
         start = int(ck.get("step") or 0)
         print(f"{args.init} から続きを学びます（{start} 歩目から）")
     else:
-        model, start = PolicyNet(**PRESETS[args.preset]).to(args.device), 0
+        model, start = new_model(args.arch, args.preset).to(args.device), 0
     model.train()
     print(f"モデル {model.config}、{sum(p.numel() for p in model.parameters()):,} パラメータ")
 
-    train = DataLoader(DecisionStream(train_files, args.learn_from, seed=args.seed), batch_size=args.batch,
+    feat = featurizer(model)
+    train = DataLoader(DecisionStream(train_files, args.learn_from, seed=args.seed, featurize=feat),
+                       batch_size=args.batch,
                        collate_fn=collate, num_workers=args.workers, persistent_workers=args.workers > 0)
-    valid = DataLoader(DecisionStream(valid_files, args.learn_from, shuffle_buffer=1, repeat=False),
+    valid = DataLoader(DecisionStream(valid_files, args.learn_from, shuffle_buffer=1, repeat=False, featurize=feat),
                        batch_size=args.batch, collate_fn=collate)
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.01)
     warm = min(1000, max(1, args.steps // 20))
