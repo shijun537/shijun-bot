@@ -103,7 +103,7 @@ riichienv には Windows 用の配布物（wheel）があり、GitHub Actions �
 
 `data\` と `runs\` は Git の対象外なので、コミットやプルリクエストには入りません。
 
-最初の1回だけ、PowerShell で次を実行します。サインインの画面が出たら GitHub にサインインします。
+最初の1回だけ、PowerShell で次を実行します。サインインの画面が出たら GitHub にサインインします（`git` が見つからないと出たら、https://git-scm.com から Git for Windows を入れます）。すでに同じ場所に取ってあれば、1行目は要りません。
 
 ```
 git clone https://github.com/shijun537/shijun-oshijong-ai.git G:\AI\Gemini\shijun-oshijong-ai
