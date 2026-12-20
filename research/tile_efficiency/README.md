@@ -18,6 +18,14 @@ python -m research.tile_efficiency.analyze --zip data/riichilab/archives/2026-12
 python -m research.tile_efficiency.report
 ```
 
+外れの理由を調べるときは `analyze` に `--reasons` を付けます。牌効率とメタ（強さとの関係・立直が読まれているか）を調べるときは、
+別の日の ZIP も取って次のようにします（2手先を計算しないので、多くの対局を調べられます）。
+
+```
+python -m research.tile_efficiency.analyze --zip <調べる日>.zip --rank-zip <別の日>.zip --no-depth2 --games 3000 --minutes 30
+python -m research.tile_efficiency.meta
+```
+
 出力は `out/tile_efficiency/` に入ります（Git には入れません）。
 
 | ファイル | 中身 |
@@ -26,6 +34,8 @@ python -m research.tile_efficiency.report
 | `decisions.jsonl.gz` | 1行1場面。向聴数、受け入れ枚数、最大との差、他家の立直、現物かどうかなど |
 | `results.json`, `results.md` | 一致率と95%信頼区間の表 |
 | `run.json` | 何局・何場面を何秒で調べたか |
+| `kyoku.jsonl.gz` | 局ごとの立直と和了（meta.py が使う） |
+| `meta.json`, `meta.md` | 強さとの関係と、立直が読まれているかの表 |
 
 ## 数え方
 
