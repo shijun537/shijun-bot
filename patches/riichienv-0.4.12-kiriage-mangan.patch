@@ -1,0 +1,69 @@
+diff --git a/riichienv-core/src/score.rs b/riichienv-core/src/score.rs
+index b12e3d7..5bb9097 100644
+--- a/riichienv-core/src/score.rs
++++ b/riichienv-core/src/score.rs
+@@ -31,7 +31,8 @@ pub fn calculate_score(
+     } else {
+         let fu = round_up_fu(fu);
+         let bp = (fu as u32) * (2u32.pow(2 + han as u32));
+-        if bp > 2000 {
++        // Kiriage mangan (shijun-bot patch): 30fu4han / 60fu3han (base 1920) is paid as mangan.
++        if bp >= 1920 {
+             make_score_result(2000, is_oya, is_tsumo, np)
+         } else {
+             make_score_result(bp, is_oya, is_tsumo, np)
+diff --git a/riichienv-core/src/tests.rs b/riichienv-core/src/tests.rs
+index c696c4b..550044b 100644
+--- a/riichienv-core/src/tests.rs
++++ b/riichienv-core/src/tests.rs
+@@ -76,17 +76,27 @@ mod unit_tests {
+ 
+     #[test]
+     fn test_score_calculation() {
+-        // Current implementation does NOT do Kiriage Mangan (rounding 1920->2000).
+-        // So base is 1920.
+-        // Oya pays: ceil(1920*2/100)*100 = 3900.
+-        // Ko pays: ceil(1920/100)*100 = 2000.
+-        // Total: 3900 + 2000*2 = 7900.
+-
++        // Kiriage mangan (shijun-bot patch): base 1920 is rounded up to mangan (2000).
+         let score = calculate_score(4, 30, false, true, 0, 4); // Ko Tsumo
+ 
+-        assert_eq!(score.pay_tsumo_oya, 3900);
++        assert_eq!(score.pay_tsumo_oya, 4000);
+         assert_eq!(score.pay_tsumo_ko, 2000);
+-        assert_eq!(score.total, 7900); // 3900 + 2000 + 2000
++        assert_eq!(score.total, 8000);
++    }
++
++    #[test]
++    fn test_kiriage_mangan_ron() {
++        // 30fu4han and 60fu3han are mangan: 8000 for a non-dealer, 12000 for the dealer.
++        assert_eq!(calculate_score(4, 30, false, false, 0, 4).pay_ron, 8000);
++        assert_eq!(calculate_score(4, 30, true, false, 0, 4).pay_ron, 12000);
++        assert_eq!(calculate_score(3, 60, false, false, 0, 4).pay_ron, 8000);
++        assert_eq!(calculate_score(3, 60, true, false, 0, 4).pay_ron, 12000);
++        assert_eq!(calculate_score(4, 30, true, true, 0, 4).pay_tsumo_ko, 4000);
++        // Just below the line stays as is: 25fu4han and 50fu3han are 6400.
++        assert_eq!(calculate_score(4, 25, false, false, 0, 4).pay_ron, 6400);
++        assert_eq!(calculate_score(3, 50, false, false, 0, 4).pay_ron, 6400);
++        // 110fu2han (base 1760) is not rounded up.
++        assert_eq!(calculate_score(2, 110, false, false, 0, 4).pay_ron, 7100);
+     }
+ 
+     #[test]
+@@ -1206,11 +1216,11 @@ mod unit_tests {
+     #[test]
+     fn test_sanma_tsumo_scoring() {
+         let score = calculate_score(4, 30, false, true, 0, 3); // Ko Tsumo, 3 players
+-        assert_eq!(score.pay_tsumo_oya, 3900);
++        assert_eq!(score.pay_tsumo_oya, 4000);
+         assert_eq!(score.pay_tsumo_ko, 2000);
+         assert_eq!(
+-            score.total, 5900,
+-            "3P tsumo total should be 5900 (2 payers)"
++            score.total, 6000,
++            "3P tsumo total should be 6000 with kiriage mangan (2 payers)"
+         );
+     }
+ 

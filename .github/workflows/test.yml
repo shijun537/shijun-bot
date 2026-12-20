@@ -40,6 +40,9 @@ jobs:
       - name: 学習と評価の仕組みのテスト（小さな牌譜で学習し、pxr とも1局打つ）
         run: python tests/test_training.py --pxr
 
+      - name: 自己対戦の仕組みのテスト（小さなモデルで、学習・評価・巻き戻しまで）
+        run: python tests/test_selfplay.py
+
       - name: 立て直しのテスト
         run: python tests/test_recovery.py
 
@@ -77,3 +80,8 @@ jobs:
         env:
           PYTHONUTF8: "1"
         run: python tests/test_training.py
+
+      - name: 自己対戦のテスト
+        env:
+          PYTHONUTF8: "1"
+        run: python tests/test_selfplay.py
