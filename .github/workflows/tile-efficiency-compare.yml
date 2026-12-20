@@ -1,0 +1,96 @@
+# 牌効率の2つの物差しの比較（research/tile_efficiency）。
+# - 受け入れ最大（今の物差し）と、k枚以内の和了確率（Li & Yan 2019 の step-k value）を、同じ牌譜の同じ場面で比べます。
+# - 先に、変える前のコード（BEFORE_SHA）と変えた後のコードで同じ対局を調べ、今の物差しの記録が1つも変わらないことを確かめます。
+# - このファイルを変えて push したときと、手動のときだけ動きます。定期実行はしません。トークンは使いません。
+# - 結果は Summary とログに出します。Artifacts は使いません（保存容量が少ないため）。
+# - 牌譜は RiichiLab (https://riichi.dev) の CC BY 4.0（2026-12-13 以降）。
+name: tile-efficiency-compare
+
+on:
+  push:
+    branches: [tileeff-win-prob]
+    paths: [.github/workflows/tile-efficiency-compare.yml]
+  workflow_dispatch:
+    inputs:
+      games:
+        description: "調べる対局数"
+        required: true
+        default: "80"
+      date:
+        description: "調べる日（YYYY-MM-DD、UTC）。空なら 2026-12-19"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+env:
+  BEFORE_SHA: c42a8f69125ac9df077433e967c6930d5a2e1023   # 和了確率を足す前のコード
+  GAMES: ${{ inputs.games || '80' }}
+  DATE: ${{ inputs.date || '2026-12-19' }}
+
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: インストール
+        run: pip install numpy "riichienv==0.4.8"
+      - name: テスト
+        run: |
+          python tests/test_tileeff.py
+          python tests/test_tile_efficiency_study.py
+      - name: 牌譜の取得（1日ぶん）
+        run: |
+          case "$DATE$GAMES" in (*[!0-9-]*) echo "::error::日付は YYYY-MM-DD、対局数は数字で"; exit 1;; esac
+          python tools/download_archives.py --date "$DATE"
+          echo "STUDY_ZIP=$PWD/data/riichilab/archives/$DATE.zip" >> "$GITHUB_ENV"
+      - name: 変える前のコードで調べる（今の物差しだけ）
+        run: |
+          git worktree add /tmp/before "$BEFORE_SHA"
+          cd /tmp/before
+          python -m research.tile_efficiency.analyze --zip "$STUDY_ZIP" --games "$GAMES" --minutes 600 \
+            --no-depth2 --out /tmp/out-before | tail -3
+      - name: 変えた後のコードで調べる（今の物差し＋和了確率）
+        run: |
+          python -m research.tile_efficiency.analyze --zip "$STUDY_ZIP" --games "$GAMES" --minutes 600 \
+            --no-depth2 --win-extra 1 --win-max-shanten 1 --out out/tile_efficiency | tail -3
+      - name: 今の物差しの記録が変わっていないか
+        run: |
+          python - <<'PY'
+          import gzip, json, sys
+          new = {"wk", "wp", "wp_best", "is_best_win", "win_agree", "wp_of_ukbest"}
+          def load(p):
+              key = lambda r: (r["g"], r["seat"], r["ky"], r["turn"])
+              return sorted((json.loads(x) for x in gzip.open(p, "rt")), key=key)
+          a = load("/tmp/out-before/decisions.jsonl.gz")
+          b = load("out/tile_efficiency/decisions.jsonl.gz")
+          b0 = [{k: v for k, v in r.items() if k not in new} for r in b]
+          same = a == b0
+          n_win = sum("wp" in r for r in b)
+          print(f"場面数 変える前 {len(a)} / 変えた後 {len(b)}、和了確率を計算した場面 {n_win}、今の物差しの記録の一致: {same}")
+          with open(__import__("os").environ["GITHUB_STEP_SUMMARY"], "a") as f:
+              f.write(f"## 変える前と後の今の物差し\n\n場面数 {len(a)} / {len(b)}、記録の一致: **{same}**\n\n")
+          sys.exit(0 if same else 1)
+          PY
+      - name: 集計
+        run: |
+          python -m research.tile_efficiency.report > /dev/null
+          python - <<'PY' | tee compare.md
+          text = open("out/tile_efficiency/results.md", encoding="utf-8").read()
+          i = text.rfind("\n", 0, text.index("2つの物差しの比較")) + 1
+          print("## 牌効率の2つの物差し\n")
+          print("\n\n".join(text[i:].split("\n\n")[:2]))
+          PY
+          cat compare.md >> "$GITHUB_STEP_SUMMARY"
+          python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json
+          r = json.load(open("out/tile_efficiency/run.json"))
+          print(f"\n調べた対局 {r['games_analyzed']} / {r['games_total']}、場面 {r['decisions']}、{r['seconds']}秒、コア {r['workers']}")
+          PY
