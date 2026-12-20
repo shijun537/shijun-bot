@@ -1,0 +1,8 @@
+bot.log
+__pycache__/
+*.pyc
+.venv/
+venv/
+.env
+*.pt
+*.pth
