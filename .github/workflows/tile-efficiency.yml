@@ -1,5 +1,5 @@
 # 牌効率の一致率の調査（research/tile_efficiency）。RiichiLab の公開牌譜を1日ぶん取り、一部の対局の打牌を調べます。
-# - 手動で動かすか、tile-efficiency-study ブランチの research/tile_efficiency/*.py を変えたときに動きます。定期実行はしません。
+# - 手動で動かしたときだけ動きます。定期実行はしません。多くの対局を調べるときは手元の PC で動かします（research/tile_efficiency/README.md）。
 # - 1回で約35分かかります（調べる時間の上限30分＋準備）。mode=meta は2手先を計算しないので、多くの対局を調べられます。
 # - トークンは使いません。牌譜は CC BY 4.0（2026-12-13 以降）。結果は Artifacts に14日間残します。
 name: tile-efficiency
@@ -27,16 +27,6 @@ on:
         description: "meta のとき、ボットの平均順位を数える別の日（YYYY-MM-DD）"
         required: false
         default: ""
-  push:
-    branches: [tile-efficiency-study]
-    paths:
-      - "research/tile_efficiency/*.py"   # 説明や結果の Markdown を変えただけでは動かさない
-
-# このブランチへの push で動くときの設定（手動のときは上の入力が優先）
-env:
-  PUSH_DATE: "2026-12-19"
-  PUSH_MODE: "meta"
-  PUSH_RANK_DATE: "2026-12-18"   # 調べる対局と別の日の順位で強さを見る（運を分けるため）
 
 permissions:
   contents: read
@@ -56,8 +46,8 @@ jobs:
         run: python tests/test_tile_efficiency_study.py
       - name: 牌譜の取得（1日ぶん）
         env:
-          DATE: ${{ github.event_name == 'push' && env.PUSH_DATE || inputs.date }}
-          RANK_DATE: ${{ github.event_name == 'push' && env.PUSH_RANK_DATE || inputs.rank_date }}
+          DATE: ${{ inputs.date }}
+          RANK_DATE: ${{ inputs.rank_date }}
         run: |
           python tools/download_archives.py --list | tail -4
           for d in "$DATE" "$RANK_DATE"; do
@@ -80,9 +70,9 @@ jobs:
           PY
       - name: 打牌を調べる
         env:
-          GAMES: ${{ inputs.games || '3000' }}
-          MINUTES: ${{ inputs.minutes || '30' }}
-          MODE: ${{ github.event_name == 'push' && env.PUSH_MODE || inputs.mode }}
+          GAMES: ${{ inputs.games }}
+          MINUTES: ${{ inputs.minutes }}
+          MODE: ${{ inputs.mode }}
         run: |
           case "$GAMES$MINUTES" in (''|*[!0-9]*) echo "::error::数字で指定してください"; exit 1;; esac
           set -o pipefail
