@@ -1,5 +1,6 @@
 # 牌効率の一致率の調査（research/tile_efficiency）。RiichiLab の公開牌譜を1日ぶん取り、一部の対局の打牌を調べます。
-# - 手動で動かすか、tile-efficiency-study ブランチの research/tile_efficiency/ を変えたときに動きます。定期実行はしません。
+# - 手動で動かすか、tile-efficiency-study ブランチの research/tile_efficiency/*.py を変えたときに動きます。定期実行はしません。
+# - 1回で約35分かかります（調べる時間の上限30分＋準備）。
 # - トークンは使いません。牌譜は CC BY 4.0（2026-12-13 以降）。結果は Artifacts に14日間残します。
 name: tile-efficiency
 
@@ -17,8 +18,7 @@ on:
   push:
     branches: [tile-efficiency-study]
     paths:
-      - "research/tile_efficiency/**"
-      - ".github/workflows/tile-efficiency.yml"
+      - "research/tile_efficiency/*.py"   # 説明や結果の Markdown を変えただけでは動かさない
 
 permissions:
   contents: read
@@ -59,6 +59,7 @@ jobs:
           { echo '## 牌効率の一致率'; cat out/tile_efficiency/results.md; } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         if: always()
+        continue-on-error: true   # Artifacts の保存容量が一杯でも、結果は Summary とログに残る
         with:
           name: tile-efficiency-${{ github.run_id }}
           path: |
