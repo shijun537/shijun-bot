@@ -8,7 +8,7 @@ pxr-mahjong は天鳳ルール（4人・半荘・赤あり）で学習したAI�
 
 - 返事は必ずサーバーが示した選択肢（possible_actions）の中から選ぶので、反則（チョンボ）になりません。
 - pxr がエラーを出した、2秒以内に答えなかった、候補に無い手を返した、のどれかのときは、ツモ切り（鳴き・ロンは見送り）で返して時間切れを防ぎます。
-- 決まった時刻のランク戦は、手元の Windows PC のタスクスケジューラで打たせます（下の「決まった時刻に打つ」）。
+- GitHub Actions で、決まった時刻に自動でランク戦を打てます（下の「GitHub Actions で打つ」）。
 
 ## ライセンスと作者表示（必ず読んでください）
 
@@ -207,6 +207,5 @@ python tools/build_dataset.py --check 20                    # 4人打ちだけ�
 - `tools/download_weights.py`: 重みの取得
 - `tests/mock_server.py`: 手元で試すための模擬サーバー
 - `tests/test_recovery.py`: pxr が途中で失敗しても、立て直したあとに同じ手を選ぶかを確かめるテスト
-- `.github/workflows/ranked.yml`: GitHub Actions でランク戦を打つ設定（手動のときだけ）
-- `tools/windows/register_ranked_task.ps1`: Windows のタスクスケジューラに、決まった時刻にランク戦を打つタスクを登録する
+- `.github/workflows/ranked.yml`: GitHub Actions でランク戦を打つ設定
 - `.github/workflows/test.yml`: プルリクエストごとの模擬対局テスト
