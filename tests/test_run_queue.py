@@ -87,7 +87,41 @@ def test_failure_stops():
     print("失敗で止まり、上限の書き忘れを止める: OK")
 
 
+def test_deadline():
+    """締め切り: 区切り1回（3時間）を足すと過ぎるなら次の区切りに入らない。cmd は max_hours を足して過ぎるなら始めない。"""
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        q = {"weekly_hours": 100, "deadline": "2026-12-22T08:00", "jobs": [
+            {"name": "sp", "kind": "selfplay", "iterations": 100, "chunk": 20, "args": ["--out", "runs/sp"]},
+            {"name": "dup", "kind": "cmd", "cmd": ["python", "-c", "pass"], "max_hours": 1}]}
+        (root / "q.json").write_text(json.dumps(q))
+        fake = Fake(root)
+        now = [dt.datetime(2026, 12, 21, 23)]
+
+        def run(cmd, cwd=None):          # 区切りごとに、この PC の時刻も3時間進める
+            now[0] += dt.timedelta(hours=3)
+            return fake.run(cmd, cwd)
+        out = []
+        r = Queue(root / "q.json", root, fake.clock, lambda: now[0], run, out.append).main()
+        # 23時→2時→5時→8時: 5時の時点で次の区切り（3時間）を足すと 8時ちょうど（過ぎない）なので入り、8時で止まる
+        assert r == "deadline", out
+        assert json.loads((root / "runs/sp/state.json").read_text())["iteration"] == 60, out
+        assert not (root / "runs/queue_done/dup").exists()
+        # 締め切りを外すと続きから最後まで
+        q.pop("deadline")
+        (root / "q.json").write_text(json.dumps(q))
+        r = Queue(root / "q.json", root, fake.clock, lambda: now[0], run, out.append).main()
+        assert r == "done", out
+        # cmd の max_hours: 残り 0.5 時間で 1 時間の見込みなら始めない
+        (root / "runs/queue_done/dup").unlink()
+        q["deadline"] = (now[0] + dt.timedelta(hours=0.5)).isoformat()
+        (root / "q.json").write_text(json.dumps(q))
+        r = Queue(root / "q.json", root, fake.clock, lambda: now[0], run, out.append).main()
+        assert r == "deadline" and not (root / "runs/queue_done/dup").exists(), out
+
+
 if __name__ == "__main__":
     test_cap_and_resume()
     test_failure_stops()
+    test_deadline()
     print("すべて OK")

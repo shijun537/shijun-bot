@@ -72,6 +72,15 @@ def main():
         assert len(recs) == 2 and recs[0]["valid_n"] > 0, recs
         print("学習と保存: OK")
 
+        # --until を過ぎていれば、最初の確認（--eval-every）で保存して終える
+        early = d / "run_until"
+        train.main(["--data", str(d / "games4p"), "--out", str(early), "--preset", "tiny", "--steps", "30",
+                    "--batch", "32", "--eval-every", "10", "--eval-batches", "2", "--valid-ratio", "0.2",
+                    "--learn-from", "all", "--until", "2000-01-01T00:00"])
+        recs = [json.loads(line) for line in (early / "log.jsonl").read_text().splitlines()]
+        assert len(recs) == 1 and recs[0]["step"] == 10 and (early / "best.pt").exists(), recs
+        print("締め切りの時刻で止める（--until）: OK")
+
         # 手本を打ち手で選ぶ（--learn-from ucb）: 外した打ち手（ここでは bot 2）の手本の席が 0
         gs = []
         for i, f in enumerate(sorted(data.glob("g*.json.gz"))):

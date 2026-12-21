@@ -1,10 +1,10 @@
-"""一時的な測定（計画づくり用）。Miai の J と B が同じ局面で同じ手を選ぶ割合を数える（holojan/loops.md の E6）。
+"""Miai の J と B が同じ局面で同じ手を選ぶ割合を数える（holojan/loops.md の E6）。
 
 RiichiLab の牌譜（MJAI の JSONL）を、1席ぶんの見え方に直して J と B のセッションに同じ順で流し、
 どちらかが手を返した局面ごとに、2つの手（type・pai・consumed・target）が同じかを数える。
 南3局・南4局（順位の重みが効きやすい）は別にも数える。牌譜の手をそのまま流すので、局面は両方で同じ。
 
-  python tmp_count/miai_agree.py --bindings $env:MIKIRI_BINDINGS --lib $env:MIKIRI_LIB --model $env:MIKIRI_MODEL `
+  python tools/miai_agree.py --bindings $env:MIKIRI_BINDINGS --lib $env:MIKIRI_LIB --model $env:MIKIRI_MODEL `
       --logs <games4p の日のフォルダ> --games 5 --workers 10
 
 --dry-run を付けると mikiri を読まずに、数え方だけを作り物の返事で確かめる。

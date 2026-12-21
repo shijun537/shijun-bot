@@ -23,6 +23,9 @@ queue.json の例:
 - 使った時間は runs/pc_hours.json に週（ISO 週、この PC の時刻）ごとに足す。
 - 子のコマンドが失敗したら、そこで止める（次の実行に進まない）。
 - 上限は Shijun さんが決める（holojan/loops.md の 2.7）。
+- "deadline"（この PC の時刻、例 "2026-12-22T08:00"）を置くと、その時刻を過ぎたら次の区切り・次の実行に入らずに止まる。
+  selfplay は、直前の区切りにかかった時間を足すと締め切りを過ぎるときも、次の区切りに入らない。
+  cmd は "max_hours"（見込みの最長）を置くと、それを足して締め切りを過ぎるときは始めない。走っている実行は途中で止めない。
 """
 
 import argparse
@@ -92,11 +95,19 @@ class Queue:
     def over_cap(self):
         return self.used() >= self.q["weekly_hours"]
 
+    def past_deadline(self, need_hours=0.0):
+        """締め切り（queue の "deadline"）までに need_hours 時間が残っていなければ True。"""
+        d = self.q.get("deadline")
+        if not d:
+            return False
+        return self.today() + dt.timedelta(hours=need_hours) > dt.datetime.fromisoformat(d)
+
     def run(self, cmd, name):
         self.log(f"[{name}] {' '.join(map(str, cmd))}")
         t0 = self.clock()
         code = self.runner(cmd, cwd=str(self.root))
         hours = (self.clock() - t0) / 3600
+        self.last_hours = hours
         self.add_hours(hours)
         self.log(f"[{name}] 終了コード {code}、{hours:.2f} 時間（今週 {self.used():.2f} / {self.q['weekly_hours']} 時間）")
         return code
@@ -111,11 +122,12 @@ class Queue:
         return rows
 
     def main(self):
-        """戻り値: "done"（全部済んだ）、"cap"（今週の上限）、"failed"（子が失敗）。"""
+        """戻り値: "done"（全部済んだ）、"cap"（今週の上限）、"deadline"（締め切り）、"failed"（子が失敗）。"""
         for job in self.q["jobs"]:
             name = job["name"]
             if job["kind"] == "selfplay":
                 total, chunk = int(job["iterations"]), int(job.get("chunk", 20))
+                last_hours = 0.0
                 while True:
                     done = selfplay_done(job, self.root)
                     if done >= total:
@@ -124,12 +136,18 @@ class Queue:
                         self.log(f"今週の上限 {self.q['weekly_hours']} 時間に達しました。{name} は {done} 回まで。"
                                  "来週、同じコマンドで続きから回ります。")
                         return "cap"
+                    if self.past_deadline(last_hours):
+                        self.log(f"締め切り {self.q['deadline']} までに次の区切りが終わらない見込みなので止めます。"
+                                 f"{name} は {done} 回まで。同じコマンドで続きから回ります。")
+                        return "deadline"
                     target = min(done + chunk, total)
                     cmd = [sys.executable, "-m", job.get("module", "selfplay.train"), *job["args"],
                            "--set", f"iterations={target}"]
                     if done > 0 or (self.root / arg_value(job["args"], "--out") / "state.json").exists():
                         cmd.append("--resume")
-                    if self.run(cmd, name) != 0:
+                    code = self.run(cmd, name)
+                    last_hours = self.last_hours
+                    if code != 0:
                         self.log(f"{name} が失敗しました。ここで止めます（holojan/loops.md の報告の形で返してください）。")
                         return "failed"
                     if selfplay_done(job, self.root) < target:
@@ -142,6 +160,10 @@ class Queue:
                 if self.over_cap():
                     self.log(f"今週の上限 {self.q['weekly_hours']} 時間に達しました。{name} は来週に回ります。")
                     return "cap"
+                if self.past_deadline(float(job.get("max_hours", 0))):
+                    self.log(f"締め切り {self.q['deadline']} までに {name} が終わらない見込み（または過ぎた）ので止めます。"
+                             "同じコマンドで続きから回ります。")
+                    return "deadline"
                 cmd = [sys.executable if c == "python" else c for c in job["cmd"]]
                 if self.run(cmd, name) != 0:
                     self.log(f"{name} が失敗しました。ここで止めます。")
@@ -164,7 +186,7 @@ def main(argv=None):
         print(f"今週（{week_key(q.today())}）使った時間: {q.used():.2f} / {q.q['weekly_hours']} 時間")
         return "status"
     res = q.main()
-    sys.exit({"done": 0, "cap": 0, "failed": 1}[res])
+    sys.exit({"done": 0, "cap": 0, "deadline": 0, "failed": 1}[res])
 
 
 if __name__ == "__main__":

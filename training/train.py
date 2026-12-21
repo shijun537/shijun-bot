@@ -98,12 +98,18 @@ def main(argv=None):
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--aux", action="store_true",
                     help="最終順位とその局の収支も一緒に予測させる（補助の予測目標）")
+    ap.add_argument("--until", default=None,
+                    help="この時刻（この PC の時刻、例 2026-12-22T04:30）を過ぎたら、次の確認（--eval-every ごと）で保存して終える")
     ap.add_argument("--aux-rank-weight", type=float, default=0.5, help="--aux の順位の損失の重み")
     ap.add_argument("--aux-delta-weight", type=float, default=0.5, help="--aux の収支の損失の重み")
     ap.add_argument("--aux-loss", choices=AUX_LOSSES, default="regression",
                     help="--aux の収支の学び方。regression: 1つの値を当てる（初期値）、"
                          "hlgauss: 目盛りごとの確率として当てる分類型（Stop Regressing, ICML 2024）")
     args = ap.parse_args(argv)
+    until = None
+    if args.until:
+        import datetime as _dt
+        until = _dt.datetime.fromisoformat(args.until)
 
     torch.manual_seed(args.seed)
     files = sorted(args.data.glob("**/*.json.gz"))
@@ -190,6 +196,11 @@ def main(argv=None):
             if rec["valid_acc"] > best:
                 best = rec["valid_acc"]
                 save(args.out / "best.pt", model, start + step, meta)
+            if until is not None:
+                import datetime as _dt
+                if _dt.datetime.now() >= until:
+                    print(f"--until {args.until} を過ぎたので、{step} 歩で終えます")
+                    break
         if step >= args.steps:
             break
     print(f"終わりました: {step} 歩、確認用データの最高正解率 {best:.3f} → {args.out / 'best.pt'}")

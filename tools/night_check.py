@@ -1,7 +1,7 @@
-"""一時的な確かめ（夜の並べた実行の関所）。条件を満たさなければ 1 で終わり、run_queue をそこで止める。
+"""夜の並べた実行の関所。条件を満たさなければ 1 で終わり、run_queue をそこで止める。
 
-  python tmp_count/night_check.py imit runs/hj-imit-n1221   # 牌譜モデル: 外した打ち手が0席、best.pt がある、正解率が落ち続けていない
-  python tmp_count/night_check.py sp runs/hj-sp-R1-s0 200    # 自己対戦: it_00200.pt がある、最後の評価が読める
+  python tools/night_check.py imit runs/hj-imit-n1221   # 牌譜モデル: 外した打ち手が0席、best.pt がある、正解率が落ち続けていない
+  python tools/night_check.py sp runs/hj-sp-R1-s0 200    # 自己対戦: it_00200.pt がある、最後の評価が読める
 """
 import json
 import sys

@@ -1,6 +1,7 @@
 {
-  "_説明": "12/21 夜の並べた実行（docs/HOLOJAN_NIGHT_1221.md）。上から順に回り、どれかが失敗したらそこで止まる。週の上限は案の40時間（Shijun さんが決める）。",
+  "_説明": "12/21 夜の並べた実行（docs/HOLOJAN_NIGHT_1221.md）。上から順に回り、どれかが失敗したらそこで止まる。12/22 8:00 を締め切りにする（過ぎたら次の区切り・次の実行に入らない）。週の上限は保留中で、仮に40時間（今夜の分は約9時間）。",
   "weekly_hours": 40,
+  "deadline": "2026-12-22T08:00",
   "jobs": [
     {
       "name": "e8-imit",
@@ -35,7 +36,9 @@
         "--exclude-ids",
         "553,833,885,900,906,842,245",
         "--exclude-name",
-        "miai|distill|pxr"
+        "miai|distill|pxr",
+        "--until",
+        "2026-12-22T04:00"
       ]
     },
     {
@@ -43,7 +46,7 @@
       "kind": "cmd",
       "cmd": [
         "python",
-        "tmp_count/night_check.py",
+        "tools/night_check.py",
         "imit",
         "runs/hj-imit-n1221"
       ]
@@ -69,7 +72,7 @@
       "kind": "cmd",
       "cmd": [
         "python",
-        "tmp_count/night_check.py",
+        "tools/night_check.py",
         "sp",
         "runs/hj-sp-R1-s0",
         "200"
@@ -100,7 +103,8 @@
         "--keep-games",
         "--out",
         "runs/var-1v3-r1.json"
-      ]
+      ],
+      "max_hours": 1.0
     },
     {
       "name": "r1-s1",
@@ -123,7 +127,7 @@
       "kind": "cmd",
       "cmd": [
         "python",
-        "tmp_count/night_check.py",
+        "tools/night_check.py",
         "sp",
         "runs/hj-sp-R1-s1",
         "200"
