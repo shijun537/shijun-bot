@@ -96,7 +96,7 @@ class PolicyNet(nn.Module):
             raise ValueError(f"このモデルの収支の予測は {self.aux_loss} で学んだものです（{aux_loss} では続けられません）")
 
     def forward(self, x, mask=None, with_aux=False):
-        """x: (B, 215, 34) float、mask: (B, 82) bool。合法でない手は -1e9 にする。
+        """x: (B, 215, 34) float、mask: (B, 82) bool。合法でない手は -1e9（float16 では表せる最小の値）にする。
 
         with_aux=True なら (手のロジット, 順位のロジット (B, 4), 局の収支の出力) を返す。
         収支の出力は、regression なら (B,) の予測値、hlgauss なら (B, HL_BINS) の目盛りごとのロジット。
@@ -105,7 +105,9 @@ class PolicyNet(nn.Module):
         h = self.blocks(self.stem(x))
         logits = self.head(h)
         if mask is not None:
-            logits = logits.masked_fill(~mask, -1e9)
+            # float16 では -1e9 を表せない（最小は約 -65504）ので、その型で表せる値までにとどめる。
+            # float32・bfloat16 では今まで通り -1e9
+            logits = logits.masked_fill(~mask, max(-1e9, torch.finfo(logits.dtype).min))
         if not with_aux:
             return logits
         if self.aux_head is None:

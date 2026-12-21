@@ -127,10 +127,10 @@ def run_worker(wid, args, games_quota, wait_start=None):
         next_seed += 1
         started += 1
 
+    wall0 = time.perf_counter()        # 最初の卓を配る時間も env に数えるので、ここから測る
     for _ in range(min(args.parallel, games_quota) if games_quota else args.parallel):
         open_table()
 
-    wall0 = time.perf_counter()
     while tables:
         if deadline and time.time() >= deadline:
             break

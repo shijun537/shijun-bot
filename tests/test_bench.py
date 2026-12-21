@@ -21,7 +21,26 @@ def check(s, games):
     assert abs(sum(s["time_share"].values()) - 1) < 0.01, s["time_share"]
 
 
+def check_fp16_mask():
+    """GPU の --fp16 と同じく半精度にしたモデルで、合法でない手を消せること（-1e9 は半精度で表せない）。"""
+    import torch
+    from training.model import PRESETS, PolicyNet
+    model = PolicyNet(**PRESETS["tiny"]).eval()
+    x = torch.randn(4, 215, 34)
+    mask = torch.zeros(4, 82, dtype=torch.bool)
+    mask[:, :5] = True
+    with torch.no_grad():
+        full = model(x, mask)
+        assert (full[~mask] == -1e9).all()            # float32 は今まで通り
+        half = model.half()(x.half(), mask).float()
+    assert torch.isfinite(half).all()
+    assert (half.argmax(1) < 5).all() and torch.softmax(half, 1)[~mask].max() == 0
+
+
 def main():
+    check_fp16_mask()
+    print("半精度での合法手のマスク: OK")
+
     s = bench_selfplay.main(["--preset", "tiny", "--games", "2", "--parallel", "2", "--threads", "1"])
     check(s, 2)
     assert s["mean_batch"] >= 1 and s["time_share"]["inference"] > 0
