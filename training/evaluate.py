@@ -80,7 +80,7 @@ def play_game(players, seed):
         p.new_game()
     obs = env.reset()
     while not env.done():
-        obs = env.step({s: players[s].act(o) for s, o in obs.items()})
+        obs = env.step({s: players[s].act(o) for s, o in sorted(obs.items())})   # 席の番号順（selfplay/env.py と同じ理由）
     return env.scores(), env.ranks()
 
 
