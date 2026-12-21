@@ -220,7 +220,7 @@ def test_random_games_and_pipeline():
             shards.append(sd)
         merged = d / "merged"
         merge_shards.merge(shards, merged)
-        recsm = [json.loads(x) for x in gzip.open(merged / "decisions.jsonl.gz", "rt")]
+        recsm = sorted((json.loads(x) for x in gzip.open(merged / "decisions.jsonl.gz", "rt")), key=key)
         assert recsm == recsw, "分けた結果が分けない結果と違う"
         assert json.loads((merged / "bots.json").read_text()) == json.loads((outw / "bots.json").read_text())
         win_rules.main(["--out", str(merged)])

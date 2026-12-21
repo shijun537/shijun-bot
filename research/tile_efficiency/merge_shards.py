@@ -3,7 +3,8 @@
   python -m research.tile_efficiency.merge_shards --out out/tile_efficiency out/shard0 out/shard1 ...
 
 まとめた後は、分けずに調べたときと同じように report.py・meta.py・win_rules.py が使えます。
-場面の記録は (対局, 席, 局, 巡目) の順に並べ直します（分けずに調べたときも、書き出す順は決まっていないため）。
+場面の記録は分けた順にそのままつなぎます（メモリに全部を載せないため。8.7万局でも動くように）。
+分けずに調べたときも書き出す順は決まっていないので、集計は記録の順によらないように作ってあります。
 bots.json はどの分け方でも同じはずなので、違えば止めます。
 """
 
@@ -31,16 +32,20 @@ def merge(shards, out):
     if any(b != bots[0] for b in bots[1:]):
         raise SystemExit("bots.json が分けた結果どうしで違います（ZIP や引数がそろっていない）")
     (out / "bots.json").write_text(json.dumps(bots[0], ensure_ascii=False, indent=1), encoding="utf-8")
-    decisions = sorted((r for s in shards for r in _read(s / "decisions.jsonl.gz")),
-                       key=lambda r: (r["g"], r["seat"], r["ky"], r["turn"]))
     kyoku = sorted((r for s in shards for r in _read(s / "kyoku.jsonl.gz")), key=lambda r: r["g"])
     if len({r["g"] for r in kyoku}) != len(kyoku):
         raise SystemExit("同じ対局が2つ以上の分け方に入っています（--shard の指定が重なっている）")
-    _write(out / "decisions.jsonl.gz", decisions)
+    n_dec = 0
+    with gzip.open(out / "decisions.jsonl.gz", "wt", encoding="utf-8") as f:
+        for s in shards:
+            with gzip.open(s / "decisions.jsonl.gz", "rt", encoding="utf-8") as g:
+                for line in g:
+                    f.write(line)
+                    n_dec += 1
     _write(out / "kyoku.jsonl.gz", kyoku)
     runs = [json.loads((s / "run.json").read_text(encoding="utf-8")) for s in shards]
     summary = {"games_total": runs[0]["games_total"], "games_analyzed": sum(r["games_analyzed"] for r in runs),
-               "decisions": len(decisions), "n_errors": sum(r["n_errors"] for r in runs),
+               "decisions": n_dec, "n_errors": sum(r["n_errors"] for r in runs),
                "errors": [e for r in runs for e in r["errors"]][:20],
                "stopped_by_time": any(r["stopped_by_time"] for r in runs),
                "seconds": max(r["seconds"] for r in runs), "seconds_total": sum(r["seconds"] for r in runs),
