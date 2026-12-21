@@ -77,8 +77,16 @@ def main(argv=None):
     ap.add_argument("--out", type=Path, required=True, help="チェックポイントとログの保存先")
     ap.add_argument("--preset", choices=sorted(PRESETS), default="small", help="モデルの大きさ")
     ap.add_argument("--init", type=Path, help="この重みから続きを学ぶ（このリポジトリのチェックポイント）")
-    ap.add_argument("--learn-from", choices=["all", "top2", "top1"], default="top2",
-                    help="どの席の手を手本にするか（初期値 top2: 各局の最終順位が上位2人）")
+    ap.add_argument("--learn-from", choices=["all", "top2", "top1", "ucb"], default="top2",
+                    help="どの席の手を手本にするか（初期値 top2: 各局の最終順位が上位2人。"
+                         "ucb: 上限で選んだ打ち手の席、training/players.py）")
+    ap.add_argument("--valid-learn-from", choices=["all", "top2", "top1", "ucb"],
+                    help="確認用データの席の選び方（初期値は --learn-from と同じ）。手本の選び方を比べるときは"
+                         "両方の案で同じものにそろえる")
+    ap.add_argument("--ucb-max", type=float, default=2.50, help="ucb のとき、上限（平均順位+1.96×標準誤差）の最大")
+    ap.add_argument("--min-games", type=int, default=200, help="ucb のとき、打ち手に要る局数")
+    ap.add_argument("--exclude-ids", default="", help="ucb のとき、手本から外す打ち手の bot_id（カンマ区切り）")
+    ap.add_argument("--exclude-name", default="", help="ucb のとき、名前がこの正規表現に合う打ち手も外す")
     ap.add_argument("--steps", type=int, default=1000)
     ap.add_argument("--batch", type=int, default=256)
     ap.add_argument("--lr", type=float, default=3e-4)
@@ -105,6 +113,22 @@ def main(argv=None):
     if not valid_files:
         valid_files = train_files[-1:]
     print(f"牌譜 {len(files)} 局（学習 {len(train_files)}・確認 {len(valid_files)}）、手本: {args.learn_from}")
+    valid_from = args.valid_learn_from or args.learn_from
+    selector = None
+    if "ucb" in (args.learn_from, valid_from):
+        from training.players import PlayerSelector
+        selector = PlayerSelector(files, args.data, args.ucb_max, args.min_games,
+                                  [x for x in args.exclude_ids.split(",") if x.strip()], args.exclude_name)
+        rep = selector.report(train_files, valid_files)
+        args.out.mkdir(parents=True, exist_ok=True)
+        (args.out / "players.json").write_text(json.dumps(rep, ensure_ascii=False, indent=1), encoding="utf-8")
+        print(f"打ち手: {rep['selected_bots']} 体を手本に（外す {len(rep['rule']['excluded_ids'])} 体）、"
+              f"手本の席 学習 {rep['train_seats']:,}・確認 {rep['valid_seats']:,}、"
+              f"対局の情報が無い牌譜 {rep['files_without_game_info']} 局 → {args.out / 'players.json'}")
+        if rep["excluded_with_seats"]:
+            sys.exit(f"外した打ち手に手本の席があります: {rep['excluded_with_seats']}")
+        if not rep["train_seats"]:
+            sys.exit("手本の席が 0 です。games.json があるか、--min-games・--ucb-max を確かめてください。")
 
     if args.init:
         model, ck = load(args.init, args.device)
@@ -120,9 +144,10 @@ def main(argv=None):
     model.train()
     print(f"モデル {model.config}、{sum(p.numel() for p in model.parameters()):,} パラメータ")
 
-    train = DataLoader(DecisionStream(train_files, args.learn_from, seed=args.seed), batch_size=args.batch,
-                       collate_fn=collate, num_workers=args.workers, persistent_workers=args.workers > 0)
-    valid = DataLoader(DecisionStream(valid_files, args.learn_from, shuffle_buffer=1, repeat=False),
+    train = DataLoader(DecisionStream(train_files, args.learn_from, seed=args.seed, selector=selector),
+                       batch_size=args.batch, collate_fn=collate, num_workers=args.workers,
+                       persistent_workers=args.workers > 0)
+    valid = DataLoader(DecisionStream(valid_files, valid_from, shuffle_buffer=1, repeat=False, selector=selector),
                        batch_size=args.batch, collate_fn=collate)
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.01)
     warm = min(1000, max(1, args.steps // 20))
@@ -157,7 +182,8 @@ def main(argv=None):
             print(json.dumps(rec, ensure_ascii=False))
             log.write(json.dumps(rec) + "\n")
             log.flush()
-            meta = {"learn_from": args.learn_from, "data": str(args.data), "valid_acc": rec["valid_acc"],
+            meta = {"learn_from": args.learn_from, "valid_learn_from": valid_from, "data": str(args.data),
+                    "valid_acc": rec["valid_acc"],
                     "aux": bool(model.aux_head is not None),
                     "aux_loss": model.aux_loss if model.aux_head is not None else None}
             save(args.out / "last.pt", model, start + step, meta)

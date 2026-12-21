@@ -31,6 +31,13 @@
            selfplay/configs/holojan_rtx4060.json の値）の差も出します。
   # 例: Miai のボット B と、ホロじゃんのウマに合わせたボット J を打ち比べる（docs/HOLOJAN_TRAINING.md）
   python -m training.duplicate --a miai:J --b miai:B --mode 2v2 --seeds 100 --ruleset holojan --out miai_j_vs_b.json
+
+PC で並べて速く打つ（--jobs）と、分けて打って合わせる（--keep-games・--merge）:
+  python -m training.duplicate ... --jobs 10                     # 牌山ごとに別のプロセスで打つ。結果は1本ずつ打つのと同じ
+  python -m training.duplicate ... --seed 1000 --seeds 50 --keep-games --out part1.json
+  python -m training.duplicate ... --seed 1050 --seeds 50 --keep-games --out part2.json
+  python -m training.duplicate --merge part1.json part2.json --out all.json   # 1000〜1099 を1回で打ったのと同じ結果
+  --keep-games を付けると、半荘ごとの記録（units）も JSON に残します。
 """
 
 import argparse
@@ -208,23 +215,110 @@ def game_record(a_seats, scores, ranks, luck, points_cfg=None):
     return rec
 
 
+def play_unit(a, b, seed, mode="1v3", ruleset="tenhou", points_cfg=None):
+    """1つの牌山で全部の席割りを打つ。戻り値: 半荘の記録の list。"""
+    games = []
+    for j, a_seats in enumerate(arrangements(mode)):
+        for p in (a, b):
+            if hasattr(p, "reseed"):
+                p.reseed(seed * 100 + j)
+        players = [a if s in a_seats else b for s in range(4)]
+        scores, ranks, mlog = play_logged(players, seed, ruleset)
+        games.append(game_record(a_seats, scores, ranks, luck_from_log(mlog), points_cfg))
+    return games
+
+
+def _log_unit(log, i, n, seed, games):
+    if log:
+        d = sum(g["rank_diff"] for g in games) / len(games)
+        log(f"牌山 {i + 1}/{n}（シード {seed}）: 順位の差 A−B {d:+.2f}")
+
+
 def play_duplicate(a, b, seeds, mode="1v3", log=print, ruleset="tenhou", points_cfg=None):
     """seeds ごとに全部の席割りを打つ。戻り値: シードごとの半荘の記録の並び。"""
+    seeds = list(seeds)
     units = []
     for i, seed in enumerate(seeds):
-        games = []
-        for j, a_seats in enumerate(arrangements(mode)):
-            for p in (a, b):
-                if hasattr(p, "reseed"):
-                    p.reseed(seed * 100 + j)
-            players = [a if s in a_seats else b for s in range(4)]
-            scores, ranks, mlog = play_logged(players, seed, ruleset)
-            games.append(game_record(a_seats, scores, ranks, luck_from_log(mlog), points_cfg))
+        games = play_unit(a, b, seed, mode, ruleset, points_cfg)
         units.append(games)
-        if log:
-            d = sum(g["rank_diff"] for g in games) / len(games)
-            log(f"牌山 {i + 1}/{len(seeds)}（シード {seed}）: 順位の差 A−B {d:+.2f}")
+        _log_unit(log, i, len(seeds), seed, games)
     return units
+
+
+# ---------------------------------------------------------------- 並べて打つ（--jobs）
+
+_WORKER = {}
+
+
+def _worker_init():
+    """子のプロセスは1つの CPU で動かす（torch や BLAS が CPU を取り合わないように）。"""
+    import os
+    for k in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"):
+        os.environ[k] = "1"
+    try:
+        import torch
+        torch.set_num_threads(1)
+    except ImportError:
+        pass
+
+
+def _worker_unit(job):
+    """子のプロセスで1つの牌山を打つ。プレイヤーはプロセスごとに1回だけ作る（重みの読み込みを繰り返さない）。"""
+    a_spec, b_spec, device, base_seed, seed, mode, ruleset, points_cfg = job
+    key = (a_spec, b_spec, device, base_seed)
+    if key not in _WORKER:
+        a = make_player(a_spec, device, base_seed)
+        b = make_player(b_spec, device, base_seed + 1) if b_spec != a_spec else a
+        _WORKER.clear()
+        _WORKER[key] = (a, b)
+    a, b = _WORKER[key]
+    players = {id(p): p for p in (a, b)}.values()
+    before = {p.name: (p.fallbacks, p.errors) for p in players if hasattr(p, "errors")}
+    games = play_unit(a, b, seed, mode, ruleset, points_cfg)
+    counts = {p.name: (p.fallbacks - before[p.name][0], p.errors - before[p.name][1])
+              for p in players if hasattr(p, "errors")}
+    return games, counts
+
+
+def play_duplicate_parallel(a_spec, b_spec, seeds, jobs, mode="1v3", log=print, ruleset="tenhou",
+                            points_cfg=None, device="cpu", base_seed=1000):
+    """牌山ごとに別のプロセスで打つ。戻り値: (play_duplicate と同じ並び（シードの順）, Miai の {名前: [fallbacks, errors]})。
+
+    どのプレイヤーも、1つの牌山の結果が「その牌山のシード」だけで決まる（reseed を持つか、決まった手を打つ）
+    ので、1本ずつ打ったときと同じ結果になります。
+    """
+    from concurrent.futures import ProcessPoolExecutor
+    seeds = list(seeds)
+    work = [(a_spec, b_spec, device, base_seed, s, mode, ruleset, points_cfg) for s in seeds]
+    units, counts = [], {}
+    with ProcessPoolExecutor(max_workers=jobs, initializer=_worker_init) as ex:
+        for i, (games, cnt) in enumerate(ex.map(_worker_unit, work)):
+            units.append(games)
+            for name, (f, e) in cnt.items():
+                c = counts.setdefault(name, [0, 0])
+                c[0] += f
+                c[1] += e
+            _log_unit(log, i, len(seeds), seeds[i], games)
+    return units, counts
+
+
+def merge_results(parts):
+    """--keep-games で残した JSON を合わせる。牌山の重なりは許さず、シードの順に並べ直す。"""
+    head = {k: parts[0].get(k) for k in ("a", "b", "mode", "ruleset", "points_config")}
+    seen, units = set(), []
+    for p in parts:
+        if "units" not in p:
+            raise ValueError("合わせる JSON には --keep-games で残した units が要ります")
+        for k, v in head.items():
+            if p.get(k) != v:
+                raise ValueError(f"{k} が違う結果は合わせられません（{v!r} と {p.get(k)!r}）")
+        for u in p["units"]:
+            if u["seed"] in seen:
+                raise ValueError(f"牌山 {u['seed']} が2回入っています")
+            seen.add(u["seed"])
+            units.append(u)
+    units.sort(key=lambda u: u["seed"])
+    return head, [u["seed"] for u in units], [u["games"] for u in units]
 
 
 # ---------------------------------------------------------------- 集計
@@ -336,29 +430,43 @@ def report(res):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--a", required=True, help="比べたいボット（候補）")
-    ap.add_argument("--b", required=True, help="比べる相手（基準）")
+    ap.add_argument("--a", help="比べたいボット（候補）")
+    ap.add_argument("--b", help="比べる相手（基準）")
     ap.add_argument("--mode", choices=("1v3", "2v2"), default="1v3")
     ap.add_argument("--seeds", type=int, default=20, help="牌山の数。半荘数は 1v3 で4倍、2v2 で6倍")
     ap.add_argument("--seed", type=int, default=1000, help="最初の牌山のシード")
     ap.add_argument("--device", default="cpu")
     ap.add_argument("--out", type=Path, help="結果を JSON で保存する")
     ap.add_argument("--quiet", action="store_true")
+    ap.add_argument("--jobs", type=int, default=1, help="並べて打つプロセスの数（牌山ごと）。1 なら今までどおり1本ずつ")
+    ap.add_argument("--keep-games", action="store_true", help="半荘ごとの記録（units）も JSON に残す（--merge で使う）")
+    ap.add_argument("--merge", nargs="+", type=Path, help="--keep-games で残した JSON を合わせて集計し直す")
     ap.add_argument("--ruleset", choices=("tenhou", "holojan"), default="tenhou")
     ap.add_argument("--require-kiriage", action="store_true",
                     help="holojan のとき、切り上げ満貫の riichienv が入っていなければ止める")
     args = ap.parse_args(argv)
+    if args.merge:
+        return merge_main(args)
+    if not (args.a and args.b):
+        ap.error("--a と --b を指定してください（--merge のときは要りません）")
     points_cfg = None
     if args.ruleset != "tenhou":
         from selfplay.env import check_ruleset
         print("ルール: " + check_ruleset(args.ruleset, args.require_kiriage))
         points_cfg = holojan_points_config()
 
-    a = make_player(args.a, args.device, args.seed)
-    b = make_player(args.b, args.device, args.seed + 1) if args.b != args.a else a
+    seeds = list(range(args.seed, args.seed + args.seeds))
     t0 = time.time()
-    units = play_duplicate(a, b, range(args.seed, args.seed + args.seeds), args.mode,
-                           log=None if args.quiet else print, ruleset=args.ruleset, points_cfg=points_cfg)
+    log = None if args.quiet else print
+    counts = {}
+    if args.jobs > 1:
+        a = b = None
+        units, counts = play_duplicate_parallel(args.a, args.b, seeds, args.jobs, args.mode, log, args.ruleset, points_cfg,
+                                        args.device, args.seed)
+    else:
+        a = make_player(args.a, args.device, args.seed)
+        b = make_player(args.b, args.device, args.seed + 1) if args.b != args.a else a
+        units = play_duplicate(a, b, seeds, args.mode, log=log, ruleset=args.ruleset, points_cfg=points_cfg)
     res = {"a": args.a, "b": args.b, "mode": args.mode, **summarize(units),
            "seconds": round(time.time() - t0, 1)}
     if args.ruleset != "tenhou":
@@ -366,11 +474,40 @@ def main(argv=None):
         res["points_config"] = points_cfg
         res["a_mean_points"] = _mean([sum(g["points"][s] for s in g["a_seats"]) / len(g["a_seats"])
                                       for u in units for g in u])
-    for p in {id(p): p for p in (a, b)}.values():
+    for p in {id(p): p for p in (a, b) if p is not None}.values():
         if hasattr(p, "errors"):   # Miai: 合法手に見つからなかった手とエラーの数（どちらも 0 のはず）
-            res.setdefault("fallbacks", {})[p.name] = p.fallbacks
-            res.setdefault("errors", {})[p.name] = p.errors
-    print(json.dumps(res, ensure_ascii=False))
+            counts[p.name] = [p.fallbacks, p.errors]
+    for name, (f, e) in counts.items():
+        res.setdefault("fallbacks", {})[name] = f
+        res.setdefault("errors", {})[name] = e
+    if args.keep_games:
+        res["units"] = [{"seed": s, "games": g} for s, g in zip(seeds, units)]
+    print(json.dumps({k: v for k, v in res.items() if k != "units"}, ensure_ascii=False))
+    print(report(res))
+    if args.out:
+        args.out.write_text(json.dumps(res, ensure_ascii=False, indent=1) + "\n")
+    return res
+
+
+
+def merge_main(args):
+    parts = [json.loads(Path(p).read_text(encoding="utf-8")) for p in args.merge]
+    head, seeds, units = merge_results(parts)
+    res = {"a": head["a"], "b": head["b"], "mode": head["mode"], **summarize(units),
+           "seconds": round(sum(p.get("seconds", 0) for p in parts), 1)}
+    if head.get("ruleset"):
+        res["ruleset"] = head["ruleset"]
+        res["points_config"] = head["points_config"]
+        res["a_mean_points"] = _mean([sum(g["points"][s] for s in g["a_seats"]) / len(g["a_seats"])
+                                      for u in units for g in u])
+    for key in ("fallbacks", "errors"):
+        for p in parts:
+            for name, n in (p.get(key) or {}).items():
+                res.setdefault(key, {})[name] = res.get(key, {}).get(name, 0) + n
+    res["merged_from"] = [str(p) for p in args.merge]
+    if args.keep_games:
+        res["units"] = [{"seed": s, "games": g} for s, g in zip(seeds, units)]
+    print(json.dumps({k: v for k, v in res.items() if k != "units"}, ensure_ascii=False))
     print(report(res))
     if args.out:
         args.out.write_text(json.dumps(res, ensure_ascii=False, indent=1) + "\n")

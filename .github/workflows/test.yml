@@ -85,3 +85,16 @@ jobs:
         env:
           PYTHONUTF8: "1"
         run: python tests/test_selfplay.py
+
+      - name: 手本の打ち手の選び方・長い実行の順番・Miai の窓口のテスト
+        env:
+          PYTHONUTF8: "1"
+        run: |
+          python tests/test_players.py
+          python tests/test_run_queue.py
+          python tests/test_miai_player.py
+
+      - name: 打ち比べ（並べて打つ・分けて合わせるを含む。PC と同じ Windows で）
+        env:
+          PYTHONUTF8: "1"
+        run: python tests/test_duplicate.py

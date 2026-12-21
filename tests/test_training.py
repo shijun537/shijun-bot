@@ -72,6 +72,29 @@ def main():
         assert len(recs) == 2 and recs[0]["valid_n"] > 0, recs
         print("学習と保存: OK")
 
+        # 手本を打ち手で選ぶ（--learn-from ucb）: 外した打ち手（ここでは bot 2）の手本の席が 0
+        gs = []
+        for i, f in enumerate(sorted(data.glob("g*.json.gz"))):
+            ranks = final_ranks(_kyokus(f))
+            gs.append({"game_id": f.name.split(".", 1)[0], "player_count": 4,
+                       "players": [{"bot_id": (i + s) % 5 + 1, "seat": s, "rank": ranks[s] + 1} for s in range(4)]})
+        (data / "games.json").write_text(json.dumps({"games": gs}))
+        from training.players import PlayerSelector
+        sel = PlayerSelector(sorted(data.glob("*.json.gz")), d / "games4p", ucb_max=9, min_games=1, exclude_ids=[2])
+        for f in sorted(data.glob("*.json.gz")):
+            seats = seats_to_learn(f, "ucb", sel)
+            assert seats and all(sel._bot_of[str(f)][s] != 2 for s in seats)
+        ucb = d / "run_ucb"
+        train.main(["--data", str(d / "games4p"), "--out", str(ucb), "--preset", "tiny", "--steps", "10",
+                    "--batch", "16", "--eval-every", "10", "--eval-batches", "2", "--valid-ratio", "0.2",
+                    "--learn-from", "ucb", "--valid-learn-from", "all", "--min-games", "1", "--ucb-max", "9",
+                    "--exclude-ids", "2"])
+        rep = json.loads((ucb / "players.json").read_text(encoding="utf-8"))
+        assert rep["excluded_with_seats"] == {} and rep["rule"]["excluded_ids"] == [2]
+        assert all(r["train_seats"] == 0 and r["valid_seats"] == 0 for r in rep["bots"] if r["bot_id"] == 2)
+        assert rep["train_seats"] > 0 and (ucb / "best.pt").exists()
+        print("打ち手で選ぶ手本（--learn-from ucb）と、外した打ち手の席が 0: OK")
+
         train.main(["--data", str(d / "games4p"), "--out", str(d / "run2"), "--init", str(out / "last.pt"),
                     "--steps", "5", "--batch", "16", "--eval-every", "5", "--eval-batches", "1",
                     "--valid-ratio", "0.2"])
