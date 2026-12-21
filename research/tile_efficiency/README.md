@@ -59,7 +59,8 @@ kuikae（喰い替え）で切れない牌も選択肢に入れています。�
 
 - `--minutes 0`: 時間で止めず、`--games` 局を全部調べる（時間で止めると、PC の速さで調べる対局が変わります）
 - `--seed`: 選ぶ対局を決める数。2手先の抽出も対局ごとにこの数から決まるので、同じ数なら同じ場面を数えます
-- `--deviation-depth2`: 2手先は「立直のない場面で受け入れ最大を外した打牌」に全部使い、抽出はしません
+- `--deviation-depth2`: 2手先は「立直のない場面で受け入れ最大を外した打牌」に全部使います。「2手先も最大」の割合は、
+  外れかどうかに関係なく `--d2-sample`（既定 2%）の割合で無作為に選んだ場面だけで数えます
 
 `--rank-from-rest` を付けると、ボットの平均順位を「調べなかった対局」だけでも数え、meta.py の運が入らない順位に使います（別の日の ZIP が要りません）。
 同じ ZIP・同じ引数で、コアの数を 2 と 3 に変えても記録が1件も違わないことを確かめています。
@@ -70,3 +71,23 @@ python -m research.tile_efficiency.report --out out\tile_efficiency_v2
 python -m research.tile_efficiency.meta --out out\tile_efficiency_v2
 ```
 
+
+## 押し引きと孤立した役牌を多くの対局で数える（軽い実行）
+
+`--light` を付けると、2手先を計算せず、他家の立直がある場面と、手に孤立した字牌（1枚だけの字牌）がある場面だけを数えます。
+返す場面の中身は付けないときと同じで、ほかの場面を飛ばすぶん速くなります。全体の一致率など、ほかの表はこの実行では出しません。
+
+```
+python -m research.tile_efficiency.analyze --zip <7日分の ZIP を1つずつ> --games 87424 --minutes 0 --seed 20261221 --light --rank-from-rest --min-games 300 --out out\tile_efficiency_light
+python -m research.tile_efficiency.report --out out\tile_efficiency_light
+python -m research.tile_efficiency.rules --out out\tile_efficiency_light
+```
+
+rules.py は、何切る練習アプリ向けに、上位ボットの押し引きと孤立した役牌の扱いを短い決まりにまとめ（rules.md）、
+決まりを対局の半分で作って残りの半分で当たる割合を確かめ、決まりに合う上位ボットの打牌から何切る問題を10問選びます。
+全部の場面を数えた実行（`--light` なし）なら、上位ボットの外れのうち2つの決まりで説明できる割合も出します。
+
+## ラス回避の表
+
+report.py は、局の始めの順位とラスとの点差ごとに、立直のない場面で外れのうち打点に寄せた割合と、押し引きの場面で降りた割合を出します。
+RiichiLab のレーティングは対局の順位の並びだけで決まり、天鳳の段位のようにラスだけを重く罰する仕組みは公開資料（https://riichi.dev/docs/rating）に書かれていません。

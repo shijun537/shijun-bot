@@ -29,6 +29,15 @@ class Rate:
         c[0] += float(y)
         c[1] += 1
 
+    def add_counts(self, game, y, n):
+        c = self.g[game]
+        c[0] += float(y)
+        c[1] += n
+
+    def merge(self, other):
+        for game, (y, n) in other.g.items():
+            self.add_counts(game, y, n)
+
     def result(self):
         n = sum(c[1] for c in self.g.values())
         if n == 0:
@@ -97,7 +106,16 @@ def dora_bucket(n):
     return "0枚" if n == 0 else "1枚" if n == 1 else "2枚以上"
 
 
-def collect(path, examples=None, pushfold=None, situation=None, reading=None, win=None):
+def last_bucket(place, gap):
+    """ラス回避を見るための順位と点差の区分"""
+    if place == 4:
+        return "4位", ("3位まで4000点未満" if gap > -4000 else "3位まで4000点以上")
+    if place == 3:
+        return "3位", ("ラスと4000点未満" if gap < 4000 else "ラスと4000〜11900点" if gap < 12000 else "ラスと12000点以上")
+    return "1・2位", "—"
+
+
+def collect(path, examples=None, pushfold=None, situation=None, reading=None, lastavoid=None, win=None):
     groups = defaultdict(lambda: defaultdict(Rate))
     dev = defaultdict(lambda: defaultdict(Rate))
     for line in gzip.open(path, "rt", encoding="utf-8"):
@@ -146,6 +164,18 @@ def collect(path, examples=None, pushfold=None, situation=None, reading=None, wi
             situation[key]["受け入れ最大"].add(g, r["is_best"])
             if not r["is_best"] and "tanyao" in r:
                 situation[key]["外れのうち打点"].add(g, any(r.get(k) for k, _ in VALUE))
+
+        # ラス回避: 局の始めの順位とラスとの点差ごとに、立直のない場面の外れのうち打点に寄せた割合と、
+        # 押し引きの場面（他家立直・現物あり・受け入れ最大は現物でない）でテンパイと1向聴のときに降りた割合
+        if lastavoid is not None and "gap_last" in r:
+            key = (r["tier"],) + last_bucket(r["place"], r["gap_last"])
+            m = lastavoid[key]
+            if not defend:
+                m["受け入れ最大"].add(g, r["is_best"])
+                if not r["is_best"] and "tanyao" in r:
+                    m["外れのうち打点"].add(g, any(r.get(k) for k, _ in VALUE))
+            elif r.get("any_safe") and not r.get("best_safe") and "n_dora" in r and r["sh_before"] <= 1:
+                m["降りた（テンパイ）" if r["sh_before"] == 0 else "降りた（1向聴）"].add(g, bool(r.get("safe")))
 
         # 立直前の読み: 立直していない相手が本当はテンパイの場面で、受け入れ最大の牌が当たり牌かどうかで一致率を比べる
         if reading is not None and not defend and r.get("dama_tenpai"):
@@ -215,8 +245,9 @@ def main(argv=None):
     pushfold = defaultdict(lambda: defaultdict(Rate))
     situation = defaultdict(lambda: defaultdict(Rate))
     reading = defaultdict(lambda: defaultdict(Rate))
+    lastavoid = defaultdict(lambda: defaultdict(Rate))
     win = defaultdict(lambda: defaultdict(Rate))
-    groups, dev = collect(args.out / "decisions.jsonl.gz", examples, pushfold, situation, reading, win)
+    groups, dev = collect(args.out / "decisions.jsonl.gz", examples, pushfold, situation, reading, lastavoid, win)
     res = {f"{a}|{b}": {m: r.result() for m, r in ms.items()} for (a, b), ms in groups.items()}
     devres = {f"{a}|{b}": {m: r.result() for m, r in ms.items()} for (a, b), ms in dev.items()}
     (args.out / "results.json").write_text(json.dumps({"groups": res, "deviations": devres}, ensure_ascii=False,
@@ -258,6 +289,18 @@ def main(argv=None):
             a, v = ms["受け入れ最大"].result(), ms["外れのうち打点"].result()
             lines.append(f"| {tier} | {last} | {place}位 | {a['n']} | {fmt(a)} | {fmt(v)} |")
         extra["situation"] = {f"{t}|{l}|{p}": {m: x.result() for m, x in ms.items()} for (t, l, p), ms in situation.items()}
+    if lastavoid:
+        lines += ["", "ラス回避: 局の始めの順位とラスとの点差ごとに、立直のない場面で受け入れ最大を切った割合と外れのうち打点に寄せた割合、"
+                  "押し引きの場面（他家の立直を受け、現物はあるが受け入れ最大の牌は現物でない）で降りた割合", "",
+                  "| 強さ | 局の始めの順位 | ラスとの点差 | 場面数（立直なし） | 受け入れ最大 | 外れのうち打点 | 降りた（テンパイ） | 降りた（1向聴） |",
+                  "|---|---|---|---:|---|---|---|---|"]
+        order_p = {"1・2位": 0, "3位": 1, "4位": 2}
+        for (tier, pl, gp), ms in sorted(lastavoid.items(), key=lambda kv: (kv[0][0], order_p[kv[0][1]], kv[0][2])):
+            a = ms["受け入れ最大"].result()
+            cells = [fmt(ms[m].result()) + f" (n={ms[m].result()['n']})" if ms[m].result()["n"] else "—"
+                     for m in ("外れのうち打点", "降りた（テンパイ）", "降りた（1向聴）")]
+            lines.append(f"| {tier} | {pl} | {gp} | {a['n']} | {fmt(a) if a['n'] else '—'} | " + " | ".join(cells) + " |")
+        extra["lastavoid"] = {"|".join(k): {m: x.result() for m, x in ms.items()} for k, ms in lastavoid.items()}
     if reading:
         lines += ["", "立直前の読み: 立直していない相手が本当はテンパイ（フリテンを除く）の場面。受け入れ最大の牌が当たり牌のとき、切るのを避けているか", "",
                   "| 強さ | 向聴数 | 受け入れ最大の牌 | 場面数 | 受け入れ最大を切った | 当たり牌を切った |", "|---|---|---|---:|---|---|"]
