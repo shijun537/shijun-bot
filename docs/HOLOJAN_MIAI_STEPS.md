@@ -39,15 +39,16 @@ python tests/test_training.py
 $arch = if ($env:MAHJONG_LOGS_DIR) { $env:MAHJONG_LOGS_DIR } else { "data\riichilab\archives" }
 $zips = Get-ChildItem "$arch\*.zip" | Where-Object { $_.Name -ge '2026-12-14' -and $_.Name -lt '2026-12-21' } | ForEach-Object FullName
 $zips.Count
-python tmp_count\count_players.py $zips --exclude-ids 553,833,885,900,906,842 --exclude-name "miai|distill|pxr" | Tee-Object runs\exclude_result.txt
+python tmp_count\count_players.py $zips --exclude-ids 553,833,885,900,906,842,245 --exclude-name "miai|distill|pxr" | Tee-Object runs\exclude_result.txt
 ```
 `$zips.Count` は 7（12/14〜20）。7 でなければ止めて数を報告。
+外す ID は 12/21 の PC の数え直しで Miai C（245）を足した。id 833 は今の名前が "Yuuaku" で名前では引っかからないので、ID で外している。pxr の別の版（pxr_7M_v0・pxr_7M_test など）は名前で外れる。
 名簿（× のついていない行）に Miai 系・pxr・蒸留らしい名前が残っていたら、その ID を報告する（下の `$ex` に足す）。
 
 ## 4. 外した打ち手の手本の席が 0 か（本物の牌譜、5〜15分、CPU）
 `--learn-from ucb` で手本を選び、1歩だけ学習して players.json を書かせます（学習の中身は見ません）。
 ```
-$ex = "553,833,885,900,906,842"
+$ex = "553,833,885,900,906,842,245"
 python -m training.train --data data\riichilab\games4p --out runs\ucb-check --preset tiny --steps 1 --batch 8 `
     --eval-every 1 --eval-batches 1 --learn-from ucb --ucb-max 2.50 --min-games 200 --exclude-ids $ex --exclude-name "miai|distill|pxr"
 python -c "import json; r = json.load(open('runs/ucb-check/players.json', encoding='utf-8')); print('手本の打ち手', r['selected_bots'], '体、手本の席 学習', r['train_seats'], '・確認', r['valid_seats'], '、対局の情報が無い牌譜', r['files_without_game_info']); print('外した打ち手の席（空なら良い）:', r['excluded_with_seats']); print('外した打ち手:', [(b['bot_id'], b['name'], b['train_seats'] + b['valid_seats']) for b in r['bots'] if b['excluded']]); print('手本にした打ち手:', [(b['bot_id'], b['name']) for b in r['bots'] if b['selected']])"
@@ -65,7 +66,7 @@ winget install --id Kitware.CMake -e
 cd G:\AI\Gemini
 git clone --depth 1 https://github.com/nanomena/mikiri
 cd mikiri
-cmake -S . -B build\native
+cmake -S . -B build\native -DCMAKE_WINDOWS_EXPORT_ALL_SYMBOLS=ON
 cmake --build build\native --config Release
 $dll = (Get-ChildItem build\native -Recurse -Filter "mikiri_c.dll" | Select-Object -First 1).FullName
 $dll
@@ -74,6 +75,7 @@ Test-Path $mj
 python -c "import json, sys; p = sys.argv[1]; d = json.load(open(p, encoding='utf-8')); d['4']['J'] = [1, 1, 1, 5]; json.dump(d, open(p, 'w', encoding='utf-8'), indent=2); print(d['4'])" $mj
 ```
 .dll の場所、True、`'J': [1, 1, 1, 5]` の入った一覧が出ること。出なければビルドの最後の20行を報告。mikiri のコードは MIT。
+`-DCMAKE_WINDOWS_EXPORT_ALL_SYMBOLS=ON` は、Windows の .dll が関数を外に出すために要る（12/21 の PC で、無いと手順 7 で関数が見つからずに止まった）。すでにこれ無しでビルドしていたら、`build\native` を消してから作り直す。
 
 ## 6. Miai の重みを取る（数分。Shijun さんの了承のあと）
 ```
