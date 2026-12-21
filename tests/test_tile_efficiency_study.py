@@ -93,6 +93,17 @@ def test_small_game():
            {"type": "end_kyoku"}, {"type": "end_game"}]
     r = [x for x in decisions(ev5) if x["seat"] == 0][0]
     assert r["dama_tenpai"] == 0, r
+    # 軽い実行: 立直も孤立した字牌もない場面は飛ばし、立直を受けた場面は同じ中身で返す
+    assert list(decisions(ev, light=True)) == []
+    assert list(decisions(ev3, light=True)) == [x for x in decisions(ev3) if x["others_riichi"]]
+    # 東が1枚だけ（孤立した役牌）で、受け入れ最大に入る。東を残して 9m を切る
+    t6 = ["2m", "3m", "9m", "4p", "5p", "9p", "1s", "2s", "3s", "6s", "7s", "8s", "E"]
+    ev6 = [ev[0], dict(ev[1], tehais=[t6, other, other, other]),
+           {"type": "tsumo", "actor": 0, "pai": "5s"}, {"type": "dahai", "actor": 0, "pai": "9m", "tsumogiri": False},
+           {"type": "end_kyoku"}, {"type": "end_game"}]
+    r = list(decisions(ev6))[0]
+    assert r["iso_yakuhai_best"] and not r["cut_iso_yakuhai"] and r["iso_yakuhai_seen"] == 0, r
+    assert list(decisions(ev6, light=True)) == [r]
     print("手で書いた1局: OK")
 
 

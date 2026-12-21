@@ -158,7 +158,7 @@ def parse_meta(blob):
 
 
 def _work(args):
-    game_id, events, seed, p2, p3, policy, d2_sample = args
+    game_id, events, seed, p2, p3, policy, d2_sample, light = args
     if isinstance(events, tuple):  # (ZIP, ファイル名, 番号) なら、このコアで読む
         try:
             events = _load_game(*events)
@@ -182,12 +182,12 @@ def _work(args):
 
     recs = []
     try:
-        for r in decisions(events, depth2=None if policy == "none" else depth2, game_id=game_id):
+        for r in decisions(events, depth2=None if policy == "none" else depth2, game_id=game_id, light=light):
             recs.append(r)
     except Exception as e:  # 読めない対局は飛ばして数える
         return game_id, [], repr(e)[:200], []
-    if recs:  # その対局の最後の局（オーラス）の印
-        last = max(r["ky"] for r in recs)
+    if recs:  # その対局の最後の局（オーラス）の印。牌譜の局の数から決める（軽い実行でも同じになるように）
+        last = sum(1 for e in events if e.get("type") == "start_kyoku") - 1
         for r in recs:
             r["last_kyoku"] = r["ky"] == last
     return game_id, recs, None, kyoku_outcomes(events)
@@ -235,10 +235,12 @@ def main(argv=None):
                     help="ボットの平均順位を、調べなかった対局だけからも数える（調べた対局の運が入らない。--rank-zip の代わり）")
     ap.add_argument("--reasons", action="store_true",
                     help="外れの理由を調べる設定（外れは全部2手先まで計算し、上位ボットのいる対局を先に調べる）")
+    ap.add_argument("--light", action="store_true",
+                    help="軽い実行: 2手先を計算せず、他家の立直がある場面と孤立した字牌がある場面だけを数える（押し引きと役牌を多くの対局で）")
     ap.add_argument("--workers", type=int, default=os.cpu_count() or 1)
     ap.add_argument("--out", type=Path, default=ROOT / "out" / "tile_efficiency")
     args = ap.parse_args(argv)
-    policy = ("none" if args.no_depth2 else "reasons" if args.reasons
+    policy = ("none" if args.no_depth2 or args.light else "reasons" if args.reasons
               else "deviations" if args.deviation_depth2 else "default")
     args.out.mkdir(parents=True, exist_ok=True)
 
@@ -339,7 +341,7 @@ def main(argv=None):
             slots.acquire()
             if stop.is_set():
                 return
-            yield (gid, where[gid], zlib.crc32(f"{args.seed}:{gid}".encode()), args.p2, args.p3, policy, args.d2_sample)
+            yield (gid, where[gid], zlib.crc32(f"{args.seed}:{gid}".encode()), args.p2, args.p3, policy, args.d2_sample, args.light)
 
     t1 = time.time()
     n_games = n_dec = 0

@@ -89,6 +89,9 @@ class Kyoku:
         if isinstance(sc, list) and len(sc) == 4:
             order = sorted(range(4), key=lambda x: (-sc[x], x))
             self.place = [order.index(x) + 1 for x in range(4)]
+            # ラスとの点差: 1〜3位はラスより何点上か、ラスは3位より何点下か（負の数）
+            last, third = order[3], order[2]
+            self.gap_last = [sc[x] - (sc[third] if x == last else sc[last]) for x in range(4)]
         self.round = f"{e.get('bakaze', 'E')}{e.get('kyoku', 1)}"
 
     def _add_dora(self, marker):
@@ -98,10 +101,12 @@ class Kyoku:
             self.dora.append(dora_of(t))
 
 
-def decisions(events, depth2=None, game_id=""):
+def decisions(events, depth2=None, game_id="", light=False):
     """1半荘の牌譜から、打牌の場面の記録（dict）を順に返す。
 
     depth2(seat, kyoku_no, record) が True を返した場面は、2手先の受け入れと良形率も計算します（遅いので一部だけ）。
+    light=True なら、他家が立直している場面と、手に孤立した字牌（1枚だけの字牌）がある場面だけを返します
+    （押し引きと孤立した役牌だけを多くの対局で数えるため。返す場面の中身は light=False のときと同じ）。
     """
     k = None
     kyoku_no = -1
@@ -126,7 +131,7 @@ def decisions(events, depth2=None, game_id=""):
         elif t == "dahai":
             tile = mjai_to_tile(e["pai"])
             if not k.riichi[a] and not k.hidden[a]:
-                rec = _record(k, a, tile, e, kyoku_no, game_id, depth2)
+                rec = _record(k, a, tile, e, kyoku_no, game_id, depth2, light)
                 if rec is not None:
                     yield rec
             if not k.hidden[a]:
@@ -179,10 +184,13 @@ def decisions(events, depth2=None, game_id=""):
             k = None if t == "end_kyoku" else k
 
 
-def _record(k: Kyoku, seat: int, tile: int, e, kyoku_no, game_id, depth2):
+def _record(k: Kyoku, seat: int, tile: int, e, kyoku_no, game_id, depth2, light=False):
     hand = k.hands[seat]
     if sum(hand) + 3 * k.melds[seat] != 14 or min(hand) < 0 or hand[tile] <= 0:
         return None  # 牌譜を読み違えた場面は数えない（数は呼び出し側で集計）
+    if light and not any(k.riichi[s] or k.declaring[s] for s in range(4) if s != seat) \
+            and not any(hand[t] == 1 for t in range(27, 34)):
+        return None  # 軽い実行: 押し引きにも孤立した字牌にも関係しない場面は計算しない
     # 自分から見える牌 = 全員に見えている牌。自分の手牌と合わせて4枚を超えないように丸める
     vis = [min(v, 4 - h) for v, h in zip(k.visible, hand)]
     an = Analyzer(k.melds[seat], vis)
@@ -213,9 +221,18 @@ def _record(k: Kyoku, seat: int, tile: int, e, kyoku_no, game_id, depth2):
         "yakuhai_pair_cut": tile in yakuhai and hand[tile] >= 2,
         "best_yakuhai_pair": any(b in yakuhai and hand[b] >= 2 for b in best),
         "honor": tile >= 27,
+        # 孤立した字牌（手に1枚だけ）: 受け入れ最大の牌に含まれるか、実際に切ったか
+        "iso_yakuhai_best": any(b >= 27 and b in yakuhai and hand[b] == 1 for b in best),
+        "iso_guest_best": any(b >= 27 and b not in yakuhai and hand[b] == 1 for b in best),
+        "cut_iso_yakuhai": tile >= 27 and tile in yakuhai and hand[tile] == 1,
+        "cut_iso_guest": tile >= 27 and tile not in yakuhai and hand[tile] == 1,
     }
+    if rec["iso_yakuhai_best"]:
+        # 受け入れ最大に入っている孤立した役牌のうち、一番見えていない牌が場に何枚見えているか
+        rec["iso_yakuhai_seen"] = min(vis[b] for b in best if b >= 27 and b in yakuhai and hand[b] == 1)
     if k.place:
         rec["place"] = k.place[seat]
+        rec["gap_last"] = k.gap_last[seat]
     rec["round"] = k.round
     if not others_riichi:
         _hidden_tenpai(k, seat, tile, best, rec)
@@ -247,6 +264,9 @@ def _record(k: Kyoku, seat: int, tile: int, e, kyoku_no, game_id, depth2):
         rec["hand"] = counts_to_str(hand) + (f" +{k.melds[seat]}副露" if k.melds[seat] else "")
         rec["act_name"] = tile_name(tile)
         rec["best_names"] = [tile_name(b) for b in sorted(best)]
+        rec["dora_names"] = [tile_name(d) for d in sorted(set(k.dora))]
+        if safe_vs:
+            rec["safe_names"] = [tile_name(t) for t in range(34) if hand[t] and all(t in sv for sv in safe_vs)]
     if depth2 is not None and s_min >= 1 and depth2(seat, kyoku_no, rec):
         opts2 = an.discards(hand, depth=2)
         by2 = {o.discard: o for o in opts2}
