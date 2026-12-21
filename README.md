@@ -70,3 +70,4 @@ python tools/bot_history.py --bot-id 918 --versions docs/model_versions.csv   # 
 - **pxr-mahjong の重み:** CC BY-NC 4.0（非営利のみ・作者表示が必要）です。ランク戦のボットと打ち比べの相手としてだけ使い、お金の発生する使い方はしません。重みはこのリポジトリに入れず、配布元から各自で取得します。
 - **自前のモデル:** pxr-mahjong の重みも、Mortal（AGPL-3.0）のコードも使っていません。公開するときは、学習に RiichiLab の牌譜を使ったことを書きます。
 - 詳しくは [NOTICE.md](NOTICE.md) を見てください。
+- 学習したモデルを公開するときのクレジットとライセンス表示の下書きは [NOTICE-MODEL.md](NOTICE-MODEL.md) にあります。
