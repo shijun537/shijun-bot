@@ -33,14 +33,16 @@ def evaluate(cand, opponents, deals, base_seed, parallel, ruleset, run_games, ch
     out = {}
     for name, opp in opponents.items():
         if opp is cand:   # 自分と同じ相手なら、配牌を揃えると必ず 2.50 になる
-            out[name] = {"mean_rank": 2.5, "se": 0.0, "deals": deals, "games": 0, "rank_counts": {}}
+            out[name] = {"mean_rank": 2.5, "se": 0.0, "deals": deals, "games": 0, "rank_counts": {}, "mean_score": None}
             continue
         specs = eval_specs(cand, opp, deals, base_seed)
         res = run_games(specs, parallel, ruleset, check_legal=check_legal)
-        rows = []
+        rows, scores = [], []
         for d in range(deals):
             rows.append([res[d * 4 + seat]["ranks"][seat] for seat in range(4)])
+            scores += [res[d * 4 + seat]["scores"][seat] for seat in range(4)]
         out[name] = summarize(rows)
+        out[name]["mean_score"] = sum(scores) / len(scores)   # 候補の平均の最終持ち点（順位点の計算用）
     return out, combine(out)
 
 

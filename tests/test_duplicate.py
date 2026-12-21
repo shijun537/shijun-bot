@@ -66,10 +66,45 @@ def test_cli():
     print("打ち比べのコマンド: OK")
 
 
+def test_parallel_and_merge():
+    """並べて打っても（--jobs）、分けて打って合わせても（--keep-games・--merge）、1本ずつ打ったのと同じ結果。"""
+    import time
+
+    def same(x, y):
+        x, y = dict(x), dict(y)
+        for k in ("seconds", "merged_from", "units"):
+            x.pop(k, None)
+            y.pop(k, None)
+        return json.dumps(x, sort_keys=True) == json.dumps(y, sort_keys=True)
+
+    common = ["--a", "rule:0.1", "--b", "rule", "--mode", "2v2", "--quiet"]
+    t0 = time.time()
+    seq = dup.main(common + ["--seeds", "8", "--keep-games"])
+    t_seq = time.time() - t0
+    t0 = time.time()
+    par = dup.main(common + ["--seeds", "8", "--jobs", "4"])
+    t_par = time.time() - t0
+    assert same(seq, par), "並べて打った結果が1本ずつと違う"
+    with tempfile.TemporaryDirectory() as d:
+        p1, p2, out = Path(d) / "p1.json", Path(d) / "p2.json", Path(d) / "all.json"
+        dup.main(common + ["--seeds", "5", "--keep-games", "--out", str(p2), "--seed", "1003", "--jobs", "2"])
+        dup.main(common + ["--seeds", "3", "--keep-games", "--out", str(p1)])
+        merged = dup.main(["--merge", str(p2), str(p1), "--out", str(out)])
+        assert same(seq, merged), "合わせた結果が1本ずつと違う"
+        assert [u["seed"] for u in seq["units"]] == list(range(1000, 1008))
+        try:
+            dup.main(["--merge", str(p1), str(p1)])
+            raise AssertionError("同じ牌山を2回合わせられてしまった")
+        except ValueError:
+            pass
+    print(f"並べて打つ・分けて合わせる: OK（1本ずつ {t_seq:.1f} 秒、4プロセス {t_par:.1f} 秒）")
+
+
 if __name__ == "__main__":
     test_arrangements()
     test_same_walls()
     test_luck()
     test_corrected()
     test_cli()
+    test_parallel_and_merge()
     print("すべて OK")

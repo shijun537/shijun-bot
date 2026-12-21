@@ -22,6 +22,9 @@ from selfplay.env import make_env, run_games  # noqa: E402
 from selfplay.players import rule_player, tsumogiri_player  # noqa: E402
 from training.model import PRESETS, ModelAgent, PolicyNet, save  # noqa: E402
 
+sys.path.insert(0, str(ROOT / "tests"))
+from test_reward import test_reward  # noqa: E402
+
 
 def deals_in_order(seed, player):
     """1局目・2局目…に配られた牌山（最初のドラ表示牌と配牌）を、局の順に並べる。"""
@@ -58,6 +61,7 @@ def test_guard_logic():
 
 def main():
     test_guard_logic()
+    test_reward()
 
     rp, tp = rule_player(), tsumogiri_player()
     for seed in (5, 6):
@@ -115,7 +119,63 @@ def main():
         assert [r["iteration"] for r in recs if r["type"] == "iteration"][-1] == 4
         assert sum(r["type"] == "baseline" for r in recs) == 1
         print("続きから: OK")
+
+        # ホロじゃんの設定: 順位点の報酬と、学習しない別のモデル（pool）を卓に混ぜる
+        hj = d / "hj"
+        sp_train.main(["--config", str(ROOT / "selfplay/configs/holojan_tiny_cpu.json"), "--init", str(init),
+                       "--out", str(hj), "--set", "require_kiriage=false", "--set", "uma=[20, 10, -10, -20]",
+                       "--set", "return_points=30000", "--set", "iterations=2", "--set", "games_per_iter=2",
+                       "--set", "parallel_games=2", "--set", "eval_deals=1", "--set", "eval_parallel=4",
+                       "--set", 'opponent_mix={"self": 0.4, "pool": 0.4, "imitation": 0.2}',
+                       "--set", f'opponent_pool={json.dumps([str(ckpts[0]), str(ckpts[1])])}'])
+        recs = [json.loads(line) for line in (hj / "log.jsonl").read_text(encoding="utf-8").splitlines()]
+        its = [r for r in recs if r["type"] == "iteration"]
+        evals = [r for r in recs if r["type"] == "eval"]
+        assert len(its) == 2 and its[-1]["decisions"] > 0 and all(r["fallbacks"] == 0 for r in its + evals)
+        assert recs[0]["per_opponent"]["rule"]["mean_points"] is not None
+        assert all(isinstance(e["per_opponent"]["rule"]["mean_score"], float) for e in evals)
+        print("ホロじゃんの設定（順位点の報酬・別のモデルを相手に混ぜる）: OK")
+
+        test_same_seed_same_log(d, init)
     print("すべて OK")
+
+
+TIME_KEYS = ("seconds", "seconds_play", "seconds_total", "games_per_hour")
+
+
+def normalized_log(out):
+    """log.jsonl から時間の項目を除き、出力フォルダの名前をそろえたもの（同じ種の2回を比べるため）。"""
+    recs = []
+    for line in (out / "log.jsonl").read_text(encoding="utf-8").splitlines():
+        r = json.loads(line)
+        for k in TIME_KEYS:
+            r.pop(k, None)
+        recs.append(json.dumps(r, sort_keys=True).replace(json.dumps(str(out))[1:-1], "OUT"))
+    return recs
+
+
+def test_same_seed_same_log(d, init):
+    """同じ種・同じ設定で別々のプロセスで2回回すと、log.jsonl が（時間を除いて）同じになる（CPU）。
+
+    riichienv の観測の dict は席の並びがプロセスごとに変わるので、別のプロセスで確かめる。
+    """
+    import subprocess
+    outs = []
+    for name in ("same_a", "same_b"):
+        out = d / name
+        cmd = [sys.executable, "-m", "selfplay.train", "--config", str(ROOT / "selfplay/configs/tiny_cpu.json"),
+               "--init", str(init), "--out", str(out), "--set", "iterations=2", "--set", "games_per_iter=4",
+               "--set", "parallel_games=4", "--set", "eval_deals=1", "--set", "eval_parallel=4",
+               "--set", "seed=7"]
+        subprocess.run(cmd, cwd=ROOT, check=True, stdout=subprocess.DEVNULL)
+        outs.append(normalized_log(out))
+    a, b = outs
+    assert len(a) == len(b) and len(a) >= 4, (len(a), len(b))
+    for i, (x, y) in enumerate(zip(a, b)):
+        assert x == y, f"{i} 行目が違います:\n{x[:400]}\n{y[:400]}"
+    its = [json.loads(x) for x in a if '"type": "iteration"' in x]
+    assert its and its[0]["decisions"] > 0
+    print(f"同じ種なら、別のプロセスで回しても log.jsonl が同じ（{len(a)} 行）: OK")
 
 
 if __name__ == "__main__":

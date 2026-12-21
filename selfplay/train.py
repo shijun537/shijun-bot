@@ -10,6 +10,9 @@
   # 設定の一部だけ変える
   python -m selfplay.train ... --set kl_coef=0.5 --set ruleset=holojan
 
+  # ホロじゃん（ルール・切り上げ満貫・ウマ 5-15 の順位点の報酬。docs/HOLOJAN_TRAINING.md）
+  python -m selfplay.train --config selfplay/configs/holojan_rtx4060.json --init runs/hj-imit/best.pt --out runs/hj-sp1
+
 出力（--out の中）:
   checkpoints/it_00010.pt …  保存した版すべて（training.evaluate や ModelAgent でそのまま読めます）
   best.pt / best.json         外の相手との評価がいちばん良い版（最初は牌譜モデルそのもの）
@@ -36,6 +39,7 @@ from selfplay.learner import VALUE_PRESETS, LearnerPlayer, ValueNet  # noqa: E40
 from selfplay.players import (ModelPlayer, PolicyAdapter, make_fixed_player, rule_player,  # noqa: E402
                               tsumogiri_player)
 from selfplay.ppo import drift_report, ppo_update  # noqa: E402
+from selfplay.reward import check_reward, final_reward, mean_placement_points  # noqa: E402
 
 DEFAULTS = {
     "policy_module": "training.model",  # モデルの種類（selfplay/players.py の PolicyAdapter）
@@ -47,11 +51,18 @@ DEFAULTS = {
     "games_per_iter": 4,                # 1回に打つ半荘の数
     "parallel_games": 4,                # 同時に進める卓の数（GPU ではまとめて判断するので多いほど速い）
     # 卓の相手の混ぜ方（各席を独立にこの割合で選ぶ。self の席が1つも無ければ1つを self にする）
+    # pool は opponent_pool に並べた、学習しない別のモデル（別の日の牌譜で作った牌譜モデルなど）
     "opponent_mix": {"self": 0.5, "snapshot": 0.2, "imitation": 0.2, "rule": 0.1},
+    "opponent_pool": [],                # pool の席に座らせるモデルの .pt のパス（席ごとに1つを無作為に選ぶ）
     "opponent_greedy": False,           # 学習中の相手（過去の自分・牌譜モデル）を確率で打たせる（False）か、最善手だけか
     "snapshot_window": 20,              # 過去の自分として使う、最近の保存版の数
-    # 報酬
-    "rank_reward": [1.0, 0.3333, -0.3333, -1.0],  # 1位〜4位。平均順位を下げるのと同じ向き
+    # 報酬（selfplay/reward.py）
+    "reward_mode": "rank",              # rank: 順位だけ / uma_oka: 順位点（ウマ・オカ込み）
+    "rank_reward": [1.0, 0.3333, -0.3333, -1.0],  # rank のとき。1位〜4位。平均順位を下げるのと同じ向き
+    "uma": None,                        # uma_oka のとき。1位〜4位のウマ（1000点を1とする。合計 0）
+    "start_points": 25000,              # uma_oka のとき。配給原点（riichienv の対局は 25000 点で始まる）
+    "return_points": None,              # uma_oka のとき。返し点（オカ = (返し点 - 配給原点) × 4。オカなしなら配給原点と同じ）
+    "placement_scale": 0.02,            # uma_oka のとき。順位点にかける数（順位点 50 で報酬 1）
     "point_reward_scale": 0.0,          # 持ち点の増減 × この値を、その場で報酬に足す（0 で使わない）
     # PPO
     "lr": 3e-5,
@@ -81,6 +92,10 @@ DEFAULTS = {
     "rollback_after": 2,                # 悪い評価が何回続いたら、いちばん良い版に戻すか
     "rollback_kl_boost": 2.0,           # 戻したときに kl_coef を何倍にするか
     "check_legal": True,                # 選んだ手がすべて合法手かを毎回確かめる
+    # 再現性（同じ種なら同じ結果）。CPU は既定のままで同じ結果になる（tests/test_selfplay.py で確かめる）。
+    # GPU は true にすると、決まった計算の仕方だけを使う（少し遅くなる）。それでも GPU の結果がビット単位で
+    # 同じになるかは PC で確かめるまで分からないので、GPU の実行どうしは統計で比べる（holojan/loops.md）。
+    "deterministic": False,
 }
 
 
@@ -111,8 +126,9 @@ def seat_kinds(rng, mix):
 class SnapshotPool:
     """過去の自分。保存した版から選び、読み込んだものは少しだけ手元に置いておく。"""
 
-    def __init__(self, adapter, device, greedy, window, keep=4):
+    def __init__(self, adapter, device, greedy, window, keep=4, label="snapshot"):
         self.adapter, self.device, self.greedy, self.window, self.keep = adapter, device, greedy, window, keep
+        self.label = label
         self.paths, self.cache = [], {}
 
     def add(self, path):
@@ -127,7 +143,7 @@ class SnapshotPool:
             if len(self.cache) >= self.keep:
                 self.cache.pop(next(iter(self.cache)))
             model, _ = self.adapter.load(p, self.device)
-            self.cache[p] = ModelPlayer(f"snapshot:{Path(p).name}", model, self.adapter, self.device, self.greedy)
+            self.cache[p] = ModelPlayer(f"{self.label}:{Path(p).name}", model, self.adapter, self.device, self.greedy)
         return self.cache[p]
 
 
@@ -154,6 +170,18 @@ def main(argv=None):
     if dev.startswith("cuda") and not torch.cuda.is_available():
         sys.exit("GPU が見えません。GPU 用の PyTorch を入れたか確かめるか、--set device=\"cpu\" にしてください。")
     rule_desc = check_ruleset(cfg["ruleset"], cfg["require_kiriage"])
+    reward_desc = check_reward(cfg)
+    if cfg["opponent_mix"].get("pool", 0) > 0 and not cfg["opponent_pool"]:
+        sys.exit("opponent_mix に pool があるのに、opponent_pool にモデルが入っていません")
+    for p in cfg["opponent_pool"]:
+        if not Path(p).exists():
+            sys.exit(f"opponent_pool のモデル {p} が見つかりません")
+    if cfg["deterministic"]:
+        import os
+        os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")   # CUDA を使い始める前に
+        torch.use_deterministic_algorithms(True, warn_only=True)
+        torch.backends.cudnn.deterministic = True
+        torch.backends.cudnn.benchmark = False
     rng = random.Random(cfg["seed"])
     torch.manual_seed(cfg["seed"])
     np.random.seed(cfg["seed"])
@@ -195,7 +223,8 @@ def main(argv=None):
     start_iter = state.get("iteration", 0)
     saves = state.get("saves", 0)
 
-    learner = LearnerPlayer(policy, value, adapter, dev, cfg["rank_reward"], cfg["point_reward_scale"])
+    reward_fn = None if cfg["reward_mode"] == "rank" else (lambda rank, score: final_reward(rank, score, cfg))
+    learner = LearnerPlayer(policy, value, adapter, dev, cfg["rank_reward"], cfg["point_reward_scale"], reward_fn)
     learner.kind_of_index.update({int(k): v for k, v in state.get("kind_of_index", {}).items()})
     imit_greedy = ModelPlayer("imitation", imitation, adapter, dev, greedy=True)
     imit_sampler = ModelPlayer("imitation", imitation, adapter, dev, greedy=cfg["opponent_greedy"])
@@ -203,6 +232,10 @@ def main(argv=None):
     snapshots = SnapshotPool(adapter, dev, cfg["opponent_greedy"], cfg["snapshot_window"])
     for p in state.get("snapshots", []):
         snapshots.add(p)
+    pool = SnapshotPool(adapter, dev, cfg["opponent_greedy"], window=max(len(cfg["opponent_pool"]), 1),
+                        keep=max(len(cfg["opponent_pool"]), 1), label="pool")
+    for p in cfg["opponent_pool"]:
+        pool.add(p)
     guard = guard_mod.Guard(cfg["eval_z"], cfg["rollback_after"], state.get("guard"))
     fixed = {spec: make_fixed_player(spec, adapter, dev, imit_greedy) for spec in cfg["eval_opponents"]}
 
@@ -213,10 +246,19 @@ def main(argv=None):
         log.flush()
 
     def run_eval(cand_player):
-        return guard_mod.evaluate(cand_player, fixed, cfg["eval_deals"], cfg["eval_seed"], cfg["eval_parallel"],
-                                  cfg["ruleset"], run_games, cfg["check_legal"])
+        per, comb = guard_mod.evaluate(cand_player, fixed, cfg["eval_deals"], cfg["eval_seed"], cfg["eval_parallel"],
+                                       cfg["ruleset"], run_games, cfg["check_legal"])
+        if cfg["reward_mode"] == "uma_oka":   # 判定は平均順位のまま。順位点は記録と表示だけ
+            for v in per.values():
+                v["mean_points"] = mean_placement_points(v["rank_counts"], v.get("mean_score"), v["games"], cfg)
+        return per, comb
 
-    print(f"ルール: {rule_desc}。出発点: {args.init}。"
+    def fmt(per):
+        return ", ".join(f"{k} {v['mean_rank']:.2f}±{v['se']:.2f}"
+                         + (f"（順位点 {v['mean_points']:+.1f}）" if v.get("mean_points") is not None else "")
+                         for k, v in per.items())
+
+    print(f"ルール: {rule_desc}。報酬: {reward_desc}。出発点: {args.init}。"
           f"モデル {sum(p.numel() for p in policy.parameters()):,} パラメータ、価値のネット "
           f"{sum(p.numel() for p in value.parameters()):,} パラメータ")
     if guard.baseline is None:
@@ -225,8 +267,7 @@ def main(argv=None):
         guard.set_baseline(args.init, per, comb)
         shutil.copyfile(args.init, out / "best.pt")   # 最初の「いちばん良い版」は牌譜モデルそのもの
         write({"type": "baseline", "per_opponent": per, "combined": comb, "seconds": round(time.time() - t0, 1)})
-        print("出発点（牌譜モデル）の評価: " + ", ".join(f"{k} {v['mean_rank']:.2f}±{v['se']:.2f}"
-                                                  for k, v in per.items()))
+        print("出発点（牌譜モデル）の評価: " + fmt(per))
 
     def save_state(iteration):
         save_ckpt(adapter, out / "last.pt", policy, value, iteration, cfg, {"optimizer": opt.state_dict()})
@@ -244,7 +285,8 @@ def main(argv=None):
             snap = snapshots.pick(rng, exclude=set(guard.flagged)) if "snapshot" in kinds else None
             table = {"self": learner, "imitation": imit_sampler, "rule": rule_p, "tsumogiri": tsumo_p,
                      "snapshot": snap or imit_sampler}
-            specs.append((rng.randrange(1, 2**31 - 1), [table[k] for k in kinds]))
+            seats = [(pool.pick(rng) or imit_sampler) if k == "pool" else table[k] for k in kinds]
+            specs.append((rng.randrange(1, 2**31 - 1), seats))
             self_seats.append([s for s, k in enumerate(kinds) if k == "self"])
         train_ranks = []
 
@@ -295,8 +337,7 @@ def main(argv=None):
                     shutil.copyfile(path, out / "best.pt")
                 msg = {"better": "牌譜モデルより良い", "same": "牌譜モデルと同じくらい", "warn": "牌譜モデルより少し悪い（誤差の範囲）",
                        "bad": "牌譜モデルよりはっきり悪い"}[res["status"]]
-                print(f"  評価 {path.name}: " + ", ".join(f"{k} {v['mean_rank']:.2f}±{v['se']:.2f}" for k, v in per.items())
-                      + f" → {msg}" + ("、いちばん良い版を更新" if res["new_best"] else ""))
+                print(f"  評価 {path.name}: " + fmt(per) + f" → {msg}" + ("、いちばん良い版を更新" if res["new_best"] else ""))
                 if res["rollback"]:
                     best = guard.best
                     if best.get("is_imitation"):
