@@ -1,0 +1,165 @@
+# 牌効率の調査（research/tile_efficiency）を、GitHub Actions で何本かのジョブに分けて並列に回します。
+# - 選ぶ対局（--games と --seed で決まる）とボットの順位は分けないときと同じで、各ジョブは --shard i/n で一部だけを調べます。
+#   最後のジョブが merge_shards.py でまとめ、report.py などを動かします。分けても分けなくても結果は同じです（テストで確認）。
+# - 動くのは、ブランチ tile-eff-cloud-run に push したときと、手動のとき（main に入ってから）だけです。定期実行はしません。
+# - 公開リポジトリの前提です（1ジョブ4コア、分数の課金なし）。非公開のままだと Actions の分数を大きく使うので、回す前に確かめてください。
+# - 何を調べるかは下の env を変えて決めます（押し引きの調査など、ほかの調べ方にも使えます）。
+# - 牌譜は RiichiLab (https://riichi.dev) の CC BY 4.0（2026-12-13 以降）。トークンは使いません。
+name: tile-efficiency-cloud
+
+on:
+  push:
+    branches: [tile-eff-cloud-run]
+  workflow_dispatch:
+    inputs:
+      dates:
+        description: "調べる日（空白区切り、YYYY-MM-DD）"
+        default: "2026-12-13 2026-12-14 2026-12-15 2026-12-16 2026-12-17 2026-12-18 2026-12-19"
+      games:
+        description: "調べる対局数"
+        default: "1916"
+      seed:
+        description: "対局を選ぶ種"
+        default: "20261221"
+      args:
+        description: "analyze.py に渡すほかの引数"
+        default: "--minutes 0 --rank-from-rest --min-games 300 --no-depth2 --win-extra 1"
+      post:
+        description: "まとめた後に動かすもの（report win_rules meta rules から空白区切り）"
+        default: "report win_rules meta rules"
+      shards:
+        description: "分けるジョブの数（20まで）"
+        default: "16"
+
+permissions:
+  contents: read
+
+env:
+  # 7日分の調査（PC）と同じ条件。push で動かすときはここを変える
+  DATES: ${{ inputs.dates || '2026-12-13 2026-12-14 2026-12-15 2026-12-16 2026-12-17 2026-12-18 2026-12-19' }}
+  GAMES: ${{ inputs.games || '1916' }}
+  SEED: ${{ inputs.seed || '20261221' }}
+  ARGS: ${{ inputs.args || '--minutes 0 --rank-from-rest --min-games 300 --no-depth2 --win-extra 1' }}
+  POST: ${{ inputs.post || 'report win_rules meta rules' }}
+  SHARDS: ${{ inputs.shards || '16' }}
+
+jobs:
+  prep:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install numpy "riichienv==0.4.8"
+      - name: テスト
+        run: |
+          python tests/test_tileeff.py
+          python tests/test_tile_efficiency_study.py
+      - name: 引数を確かめる
+        id: m
+        run: |
+          case "$GAMES$SEED$SHARDS" in (''|*[!0-9]*) echo "::error::games・seed・shards は数字で"; exit 1;; esac
+          [ "$SHARDS" -ge 1 ] && [ "$SHARDS" -le 20 ] || { echo "::error::shards は1〜20"; exit 1; }
+          case "$ARGS" in (*[\;\&\|\`\$\<\>]*) echo "::error::args に使えない文字があります"; exit 1;; esac
+          for d in $DATES; do
+            case "$d" in ([0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) ;; (*) echo "::error::日付は YYYY-MM-DD"; exit 1;; esac
+          done
+          echo "matrix=$(python -c "import json,os; print(json.dumps(list(range(int(os.environ['SHARDS'])))))")" >> "$GITHUB_OUTPUT"
+      - name: 牌譜の取得
+        run: |
+          args=""
+          for d in $DATES; do args="$args --date $d"; done
+          python tools/download_archives.py $args
+          { echo "## 牌譜（SHA-256。PC の ZIP と同じか確かめる用）"; echo; echo '```';
+            sha256sum data/riichilab/archives/*.zip; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/cache/save@v4
+        with:
+          path: data/riichilab/archives
+          key: tile-eff-zips-${{ github.run_id }}
+
+  shard:
+    needs: prep
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix:
+        i: ${{ fromJSON(needs.prep.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install numpy
+      - uses: actions/cache/restore@v4
+        with:
+          path: data/riichilab/archives
+          key: tile-eff-zips-${{ github.run_id }}
+          fail-on-cache-miss: true
+      - name: 調べる（${{ matrix.i }} / ${{ env.SHARDS }}）
+        env:
+          I: ${{ matrix.i }}
+        run: |
+          zips=""
+          for d in $DATES; do zips="$zips --zip data/riichilab/archives/$d.zip"; done
+          python -m research.tile_efficiency.analyze $zips --games "$GAMES" --seed "$SEED" $ARGS \
+            --shard "$I/$SHARDS" --workers "$(nproc)" --out out/shard 2>&1 | tail -40
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tile-eff-shard-${{ matrix.i }}
+          path: out/shard
+          retention-days: 3
+
+  merge:
+    needs: shard
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install numpy
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: tile-eff-shard-*
+          path: shards
+      - name: まとめて集計
+        run: |
+          set -o pipefail
+          python -m research.tile_efficiency.merge_shards --out out/tile_efficiency shards/* | tee merge.txt
+          for p in $POST; do
+            case "$p" in
+              (report) python -m research.tile_efficiency.report > /dev/null
+                       { echo "## 牌効率の一致率"; cat out/tile_efficiency/results.md; } >> "$GITHUB_STEP_SUMMARY" ;;
+              (win_rules) python -m research.tile_efficiency.win_rules > /dev/null
+                       { echo; cat out/tile_efficiency/win_rules.md; } >> "$GITHUB_STEP_SUMMARY" ;;
+              (meta) python -m research.tile_efficiency.meta > /dev/null
+                       { echo; cat out/tile_efficiency/meta.md; } >> "$GITHUB_STEP_SUMMARY" ;;
+              (rules) python -m research.tile_efficiency.rules > /dev/null
+                       { echo; cat out/tile_efficiency/rules.md; } >> "$GITHUB_STEP_SUMMARY" ;;
+              (*) echo "::error::post は report・win_rules・meta・rules です: $p"; exit 1 ;;
+            esac
+          done
+          python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json
+          r = json.load(open("out/tile_efficiency/run.json"))
+          print(f"\n調べた対局 {r['games_analyzed']} / {r['games_total']}、場面 {r['decisions']}、"
+                f"ジョブ {r['shards']} 本、一番長いジョブ {r['seconds']} 秒、合計 {r['seconds_total']} 秒")
+          print("\n牌譜: RiichiLab (https://riichi.dev)、CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/)")
+          PY
+      - name: 結果をログにも出す（Artifacts を開けないときに読めるように）
+        run: |
+          for f in out/tile_efficiency/*.md out/tile_efficiency/run.json; do echo "===== $f"; cat "$f"; done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tile-eff-merged
+          path: |
+            out/tile_efficiency/*.md
+            out/tile_efficiency/*.json
+          retention-days: 14

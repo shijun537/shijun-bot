@@ -48,6 +48,7 @@ hand = counts_from_mjai(["5mr", "6m", "7m", "E", "E", ...])
 | 受け入れ | 引くと向聴数が下がる牌と、その残り枚数（4 − 手牌 − 見えている牌） | `ukeire()`（13枚）, `analyze()`（14枚） |
 | 2手先の受け入れ | 有効牌を引き、いちばん受け入れが広くなる打牌をしたときの受け入れ枚数を、引く牌の残り枚数で重みをつけて平均したもの | `analyze(depth=2)` の `next_ukeire` |
 | 良形率 | 1向聴のとき、有効牌を引いてテンパイしたら良い待ちになる割合。良い待ち = 待ち牌の理論枚数（4 × 種類 − 自分の手牌にある分）が5枚以上。両面・延べ単は入り、嵌張・辺張・双碰・単騎は入らない | `analyze(depth=2)` の `good_shape_rate` |
+| k枚以内の和了確率 | 打牌ごとに、自分のツモだけで k 枚以内に和了形になる確率。ツモのたびに一番確率が高くなる牌を切るとして、見えていない牌から戻さずに引く（Li & Yan 2019 の step-k value）。k = 14枚の手の向聴数 + 1 + `win_extra`。`win_extra=1` なら待ちの付け替えなど1枚の寄り道も数える | `analyze(win_extra=1)` の `win_prob`、`best_discards(key="win")` |
 | テンパイ・和了の速さ | 自分だけがツモると考えて、残りの巡目のうちにテンパイ・ツモ和了できる確率（ランダムな山で何度も試す） | `estimate_speed()` |
 
 切った牌は自分の河に出るので、打牌後の受け入れでは「見えている牌」に数えます。
@@ -60,6 +61,11 @@ hand = counts_from_mjai(["5mr", "6m", "7m", "E", "E", ...])
   4色を組み合わせます（和了形までの距離で測る方式）。色ごとの結果は覚えておくので、2回目からは表を引くだけです。
 - `visible` を `shanten()` に渡すと、もう残っていない牌を必要とする形を数えない「厳しい向聴数」になります（Yan ら 2021 の考え方）。
   普段の向聴数はルールどおり見えている牌を考えないので、受け入れ枚数だけに使うのが基本です。
+- **受け入れ**は Li & Yan（2019）の式11と同じ定義です（打牌ごとに、入れ替えると向聴数が下がる牌の残り枚数の合計）。
+  受け入れ最大の牌を切るのは、その論文の式12の1手先の方策にあたります。著者はこれを最適ではないとしていて、
+  代わりに k 枚以内の和了確率を示しています。`win_extra` はその計算です。受け入れ最大の並べ方はそのまま残しています。
+- k枚以内の和了確率は、先読みの中で切った牌を「見えている牌」に足しません（同じ手の計算を使い回すため。
+  最初の打牌は足します）。ロン・鳴き・役の有無・他家の和了は見ません。
 - 役・点数・ドラ・相手の動きは見ません。牌効率だけの道具です。
 
 ## 確かめたこと
@@ -74,6 +80,7 @@ hand = counts_from_mjai(["5mr", "6m", "7m", "E", "E", ...])
 
 CPU 1コアで、14枚の手の打牌ごとの受け入れが1手あたり約3ミリ秒（約340局面/秒）でした（調べ終えた色の並びを覚えた後）。
 2手先まで出すと、手によって0.1〜1秒ほどかかります。牌譜の大量処理は depth=1、アプリで1局面を詳しく見るときに depth=2 と `estimate_speed()` を使う想定です。
+k枚以内の和了確率は、`win_extra=1` でテンパイが1手あたり約0.07秒、1向聴が約0.4秒、2向聴が約6秒でした（`win_extra=0` なら2向聴でも約0.14秒）。
 `estimate_speed()` は初期設定の200回で数秒かかり、確率には±3〜5ポイントほどのばらつきが出ます。
 
 ## 参考にした資料
@@ -82,7 +89,8 @@ CPU 1コアで、14枚の手の打牌ごとの受け入れが1手あたり約3�
 
 - Cryolite「結局のところ，麻雀における向聴数とは数学的かつ構成的にどう定義されるのか？」（Qiita, 2025）: 向聴数の定義
 - つるくも「ネット上の向聴数計算アルゴリズムの知見に勝手に補足する」（Zenn, 2024）: 距離で測る方式の説明
-- X. Yan, Y. Li, S. Li, "A Fast Algorithm for Computing the Deficiency Number of a Mahjong Hand", arXiv:2108.06832 (2021): 見えている牌を考える向聴数
+- S. Li, X. Yan, "Let's Play Mahjong!", arXiv:1903.03294 (2019): 受け入れ（式11）と、k枚以内の和了確率（定義14）
+- X. Yan, Y. Li, S. Li, "A Fast Algorithm for Computing the Deficiency Number of a Mahjong Hand", arXiv:2108.06832 (2021)、雑誌版 Chinese Journal of Electronics 33(6) (2024): 見えている牌を考える向聴数
 - N. Mizukami, Y. Tsuruoka, "Building a Computer Mahjong Player Based on Monte Carlo Simulation and Opponent Models", IEEE CIG (2015): 一人麻雀での見積もり
 - M. Kurita, K. Hoki, "Method for Constructing Artificial Intelligence Player with Abstraction to Markov Decision Processes in Multiplayer Game of Mahjong", IEEE ToG 13(1) (2021): 一人麻雀での和了・聴牌確率
 

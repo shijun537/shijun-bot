@@ -12,7 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from tileeff import (IMPOSSIBLE, analyze, best_discards, counts_from_mjai, counts_to_str,  # noqa: E402
+from tileeff import (IMPOSSIBLE, Analyzer, analyze, best_discards, counts_from_mjai, counts_to_str,  # noqa: E402
                      estimate_speed, parse_hand, shanten, shanten_detail, to_counts, ukeire)
 from tileeff.tiles import TERMINALS_HONORS  # noqa: E402
 
@@ -272,6 +272,76 @@ def test_speed_estimate():
     assert est.tenpai_rate == 1.0 and 0.0 < est.win_rate < 1.0, est
     est = estimate_speed(parse_hand("19m19p19s1234567z"), draws=3, trials=20, seed=1)
     assert est.tenpai_rate == 1.0
+
+
+def _win_ref(hand13, r, vis, root, melds=0):
+    """k枚以内の和了確率を、枝刈りも覚え書きもせずに数え直す（検算用）。"""
+    from tileeff.shanten import fast_shanten
+    left = [max(0, 4 - hand13[t] - vis[t] - (t == root)) for t in range(34)]
+    n = sum(left)
+    if r == 0 or n == 0:
+        return 0.0
+    total = 0.0
+    for t in range(34):
+        if left[t] == 0:
+            continue
+        hand13[t] += 1
+        if fast_shanten(hand13, melds, True) < 0:
+            total += left[t]
+        else:
+            best = 0.0
+            for d in range(34):
+                if hand13[d] == 0:
+                    continue
+                hand13[d] -= 1
+                best = max(best, _win_ref(hand13, r - 1, vis, root, melds))
+                hand13[d] += 1
+            total += left[t] * best
+        hand13[t] -= 1
+    return total / n
+
+
+def test_win_prob():
+    # テンパイで寄り道なし（k=1）なら、和了確率 = 受け入れ枚数 / 見えていない牌の枚数
+    hand = parse_hand("123m456p789s1177z5z")   # 14枚、5z を切ると 1z・7z のシャンポン待ち
+    vis = [0] * 34
+    vis[0] = 2
+    opts = analyze(hand, visible=vis, win_extra=0)
+    for o in opts:
+        if o.shanten == 0:
+            n = 136 - 13 - sum(vis) - 1
+            assert abs(o.win_prob - o.ukeire.total / n) < 1e-12, (o.to_dict(), n)
+        else:
+            assert o.win_prob == 0.0
+    assert best_discards(opts, key="win") == best_discards(opts)
+    # 枝刈りと覚え書きをした計算が、素直に数え直した値と一致する（テンパイと1向聴、寄り道0と1）
+    rng = random.Random(11)
+    for h in _near_complete(rng, 3):
+        if sum(h) != 14:
+            continue
+        an = Analyzer(0, [0] * 34)
+        for extra in (0, 1):
+            k = an.win_horizon(h, extra)
+            if k > 2:
+                continue
+            probs = an.win_probs(h, extra)
+            for d, p in probs.items():
+                h[d] -= 1
+                ref = _win_ref(h, k, [0] * 34, d)
+                h[d] += 1
+                assert abs(p - ref) < 1e-12, (counts_to_str(h), d, extra, p, ref)
+                assert 0.0 <= p <= 1.0
+        # 寄り道を1枚許すと、確率は下がらない
+        p0, p1 = an.win_probs(h, 0), an.win_probs(h, 1)
+        assert all(p1[d] >= p0[d] - 1e-12 for d in p0)
+    # win_extra を付けても、受け入れの結果と並び順は変わらない
+    for h in _random_hands(random.Random(5), 10, 14):
+        a = [o.to_dict() for o in analyze(h)]
+        b = [o.to_dict() for o in analyze(h, win_extra=0)]
+        for x, y in zip(a, b):
+            y.pop("win_prob")
+            x.pop("win_prob")
+        assert a == b
 
 
 def bench():
