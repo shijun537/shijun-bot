@@ -105,6 +105,8 @@ obs = env.reset()
 
 GameRule だけ欲しいときは `training.holojan.holojan_rule()` を使います。
 
+このルールで自己対戦させてモデルを育てる手順は docs/HOLOJAN_TRAINING.md にあります。
+
 ## riichienv が新しくなったとき
 
 差分は riichienv 0.4.12 用です。次のどれかが起きたら、もう一度手順3を実行してください。

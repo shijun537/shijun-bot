@@ -22,6 +22,9 @@ from selfplay.env import make_env, run_games  # noqa: E402
 from selfplay.players import rule_player, tsumogiri_player  # noqa: E402
 from training.model import PRESETS, ModelAgent, PolicyNet, save  # noqa: E402
 
+sys.path.insert(0, str(ROOT / "tests"))
+from test_reward import test_reward  # noqa: E402
+
 
 def deals_in_order(seed, player):
     """1局目・2局目…に配られた牌山（最初のドラ表示牌と配牌）を、局の順に並べる。"""
@@ -58,6 +61,7 @@ def test_guard_logic():
 
 def main():
     test_guard_logic()
+    test_reward()
 
     rp, tp = rule_player(), tsumogiri_player()
     for seed in (5, 6):
@@ -115,6 +119,22 @@ def main():
         assert [r["iteration"] for r in recs if r["type"] == "iteration"][-1] == 4
         assert sum(r["type"] == "baseline" for r in recs) == 1
         print("続きから: OK")
+
+        # ホロじゃんの設定: 順位点の報酬と、学習しない別のモデル（pool）を卓に混ぜる
+        hj = d / "hj"
+        sp_train.main(["--config", str(ROOT / "selfplay/configs/holojan_tiny_cpu.json"), "--init", str(init),
+                       "--out", str(hj), "--set", "require_kiriage=false", "--set", "uma=[20, 10, -10, -20]",
+                       "--set", "return_points=30000", "--set", "iterations=2", "--set", "games_per_iter=2",
+                       "--set", "parallel_games=2", "--set", "eval_deals=1", "--set", "eval_parallel=4",
+                       "--set", 'opponent_mix={"self": 0.4, "pool": 0.4, "imitation": 0.2}',
+                       "--set", f'opponent_pool={json.dumps([str(ckpts[0]), str(ckpts[1])])}'])
+        recs = [json.loads(line) for line in (hj / "log.jsonl").read_text(encoding="utf-8").splitlines()]
+        its = [r for r in recs if r["type"] == "iteration"]
+        evals = [r for r in recs if r["type"] == "eval"]
+        assert len(its) == 2 and its[-1]["decisions"] > 0 and all(r["fallbacks"] == 0 for r in its + evals)
+        assert recs[0]["per_opponent"]["rule"]["mean_points"] is not None
+        assert all(e["per_opponent"]["rule"]["mean_score"] > 0 for e in evals)
+        print("ホロじゃんの設定（順位点の報酬・別のモデルを相手に混ぜる）: OK")
     print("すべて OK")
 
 

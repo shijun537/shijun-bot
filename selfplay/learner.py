@@ -1,7 +1,8 @@
 """学習するプレイヤー（いまの自分）と、その判断の記録。
 
 自分が座った席の判断（合法手が2つ以上ある場面だけ）を、盤面・選んだ手・その確率・局面の見込み（価値）と一緒に残します。
-報酬は終局時の順位で決めます（設定の rank_reward）。point_reward_scale を 0 より大きくすると、
+報酬は終局時の順位で決めます（設定の rank_reward。final_reward を渡すと、順位と最終持ち点から
+その関数で決めます: selfplay/reward.py の順位点など）。point_reward_scale を 0 より大きくすると、
 持ち点の増減もその場で少し報酬に足します（初期値は 0 で使いません）。
 """
 
@@ -46,9 +47,10 @@ def action_kind(action):
 
 
 class LearnerPlayer:
-    def __init__(self, policy, value, adapter, device, rank_reward, point_reward_scale=0.0):
+    def __init__(self, policy, value, adapter, device, rank_reward, point_reward_scale=0.0, final_reward=None):
         self.policy, self.value, self.adapter, self.device = policy, value, adapter, device
         self.rank_reward, self.point_scale = list(rank_reward), point_reward_scale
+        self.final_reward = final_reward    # (順位 1〜4, 最終持ち点) → 報酬。None なら rank_reward
         self.name = "self"
         self.kind_of_index = {}      # 行動番号 → 種類（見たことのある合法手から作る）
         self.reset()
@@ -110,7 +112,9 @@ class LearnerPlayer:
         for s in seats:
             t = self.traj.get((gid, s))
             if t:
-                self.rewards[t[-1]] = self.rewards.get(t[-1], 0.0) + self.rank_reward[ranks[s] - 1]
+                r = (self.final_reward(ranks[s], scores[s]) if self.final_reward
+                     else self.rank_reward[ranks[s] - 1])
+                self.rewards[t[-1]] = self.rewards.get(t[-1], 0.0) + r
                 self.finished.append((gid, s))
 
     def build_batch(self, gae_lambda):

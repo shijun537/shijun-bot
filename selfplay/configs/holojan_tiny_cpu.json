@@ -1,0 +1,29 @@
+{
+  "_説明": "ホロじゃんの設定が CPU で最後まで通るかを数分で見る設定（tiny_cpu.json と同じ数値）。強さは測れません。ウマ（uma）と返し点（return_points）は --set で入れます",
+  "device": "cpu",
+  "iterations": 3,
+  "games_per_iter": 4,
+  "parallel_games": 4,
+  "ppo_epochs": 2,
+  "minibatch": 256,
+  "lr": 0.0001,
+  "value_lr": 0.001,
+  "value_preset": "tiny",
+  "value_warmup_iters": 1,
+  "save_every": 1,
+  "eval_every": 1,
+  "eval_deals": 2,
+  "eval_opponents": [
+    "rule",
+    "imitation"
+  ],
+  "rollback_after": 2,
+  "check_legal": true,
+  "ruleset": "holojan",
+  "require_kiriage": true,
+  "reward_mode": "uma_oka",
+  "uma": null,
+  "start_points": 25000,
+  "return_points": null,
+  "placement_scale": 0.02
+}

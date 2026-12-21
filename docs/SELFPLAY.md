@@ -25,6 +25,7 @@
    選ぶ手の種類の割合（打牌・立直・鳴き・和了・見送り）を、自分と牌譜モデルで並べて残します。KL が `kl_warn` を超えると画面に注意が出ます。
 
 報酬は終局の順位です（`rank_reward`、初期値は 1位 +1・2位 +1/3・3位 −1/3・4位 −1 で、平均順位を下げるのと同じ向き）。
+`reward_mode=uma_oka` にすると、ウマ・オカ込みの順位点を報酬にします（`selfplay/reward.py`、docs/HOLOJAN_TRAINING.md）。
 局ごとの点の動きを少し足すこともできます（`point_reward_scale`、初期値 0）。Suphx のような「局ごとに最終順位を予想する仕組み」はまだ入れていません。
 
 ## ルール
@@ -35,6 +36,8 @@
 | --- | --- | --- |
 | `tenhou`（初期値） | 天鳳ルール。RiichiLab のランク戦と同じ | ランク戦のボット |
 | `holojan` | 雀魂の設定から国士十三面をシングル役満に戻したもの。切り上げ満貫は、`tools/build_riichienv_kiriage.py` で作った riichienv を入れたときだけ有効（`--set require_kiriage=true` で、無いときは止める） | 何切るアプリ |
+
+ホロじゃんのモデルを育てる手順（順位点の報酬・毎日の牌譜の混ぜ方）は docs/HOLOJAN_TRAINING.md にあります。
 
 ## まず CPU で試す（数分）
 
