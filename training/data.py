@@ -35,8 +35,13 @@ def final_scores(events):
     return scores
 
 
-def seats_to_learn(path, learn_from):
-    """どの席の手を手本にするか。all: 4人全員、top2: 最終順位が上位2人、top1: 1位だけ。"""
+def seats_to_learn(path, learn_from, selector=None):
+    """どの席の手を手本にするか。all: 4人全員、top2: 最終順位が上位2人、top1: 1位だけ、
+    ucb: 選んだ打ち手の席（training/players.py の PlayerSelector を selector に渡す）。"""
+    if learn_from == "ucb":
+        if selector is None:
+            raise ValueError("--learn-from ucb には打ち手の選び方（PlayerSelector）が要ります")
+        return selector.seats(path)
     if learn_from == "all":
         return [0, 1, 2, 3]
     events = [json.loads(line) for line in gzip.decompress(Path(path).read_bytes()).splitlines() if line.strip()]
@@ -59,14 +64,16 @@ def split_files(files, valid_ratio=0.02, seed=0):
 class DecisionStream(IterableDataset):
     """局のファイルを順に読み、判断の場面を1つずつ返す。shuffle_buffer で近くの場面を混ぜる。"""
 
-    def __init__(self, files, learn_from="top2", shuffle_buffer=20000, repeat=True, seed=0):
-        self.files, self.learn_from = list(files), learn_from
+    def __init__(self, files, learn_from="top2", shuffle_buffer=20000, repeat=True, seed=0, selector=None):
+        self.files, self.learn_from, self.selector = list(files), learn_from, selector
         self.shuffle_buffer, self.repeat, self.seed = shuffle_buffer, repeat, seed
 
     def _samples(self, files):
         for f in files:
             try:
-                seats = seats_to_learn(f, self.learn_from)
+                seats = seats_to_learn(f, self.learn_from, self.selector)
+                if not seats:
+                    continue
                 for seat, obs, act, rank, delta in iter_decisions(f, seats, with_labels=True):
                     x, m = features(obs)
                     a = act.encode()
