@@ -10,7 +10,7 @@
 - **手順 5 の CMake・mikiri のビルドと、手順 6 の重みの取得は、Shijun さんの了承のあとだけ。** 了承がまだなら手順 4 で止めて報告する。
 - 止まったら「手順の番号・コミット（`git log --oneline -1`）・コマンド・最後の20行」を報告する。
 
-`tmp_count\` の2本（count_players.py・miai_speed.py）は計画づくり用の一時的な道具で、マージの前に消します。
+`tools\count_players.py`（手本の打ち手の数え直し）と `tools\miai_speed.py`（Miai の速さ）を使います（12/21 に `tmp_count\` から移しました）。
 
 ## 1. ブランチを取る（1分）
 ```
@@ -39,7 +39,7 @@ python tests/test_training.py
 $arch = if ($env:MAHJONG_LOGS_DIR) { $env:MAHJONG_LOGS_DIR } else { "data\riichilab\archives" }
 $zips = Get-ChildItem "$arch\*.zip" | Where-Object { $_.Name -ge '2026-12-14' -and $_.Name -lt '2026-12-21' } | ForEach-Object FullName
 $zips.Count
-python tmp_count\count_players.py $zips --exclude-ids 553,833,885,900,906,842,245 --exclude-name "miai|distill|pxr" | Tee-Object runs\exclude_result.txt
+python tools\count_players.py $zips --exclude-ids 553,833,885,900,906,842,245 --exclude-name "miai|distill|pxr" | Tee-Object runs\exclude_result.txt
 ```
 `$zips.Count` は 7（12/14〜20）。7 でなければ止めて数を報告。
 外す ID は 12/21 の PC の数え直しで Miai C（245）を足した。id 833 は今の名前が "Yuuaku" で名前では引っかからないので、ID で外している。pxr の別の版（pxr_7M_v0・pxr_7M_test など）は名前で外れる。
@@ -101,7 +101,7 @@ $env:MIKIRI_MODEL = "G:\AI\Gemini\miai-weights\riichi-4p-2612.safetensors"
 ## 7. Miai の速さ（5〜15分、CPU をたくさん使う）
 ```
 $day = (Get-ChildItem data\riichilab\games4p -Directory | Sort-Object Name | Select-Object -Last 1).FullName
-python tmp_count\miai_speed.py --bindings $env:MIKIRI_BINDINGS --lib $env:MIKIRI_LIB --model $env:MIKIRI_MODEL --logs $day --games 5 --workers 1,6,10 | Tee-Object runs\miai_speed.txt
+python tools\miai_speed.py --bindings $env:MIKIRI_BINDINGS --lib $env:MIKIRI_LIB --model $env:MIKIRI_MODEL --logs $day --games 5 --workers 1,6,10 | Tee-Object runs\miai_speed.txt
 ```
 報告: runs\miai_speed.txt の全部。止まった席が 0 でなければ止める。
 
