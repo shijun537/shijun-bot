@@ -60,7 +60,9 @@ def load(path):
 def sets(r):
     u = max(o[1] for o in r["wopts"])
     uk_best = {o[0] for o in r["wopts"] if o[1] == u}
-    win_best = {o[0] for o in r["wopts"] if abs(o[2] - r["wp_best"]) < 1e-12}
+    # wopts の和了確率は小数6桁に丸めてあるので、最大の値も丸めて比べる
+    w = round(r["wp_best"], 6)
+    win_best = {o[0] for o in r["wopts"] if abs(o[2] - w) < 1e-9}
     return uk_best, win_best
 
 

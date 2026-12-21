@@ -152,6 +152,10 @@ def test_random_games_and_pipeline():
         assert win_rules.rule_choice([[1, 10, 0.1, 2], [2, 8, 0.2, 5], [3, 4, 0.3, 9]], 0) == {1}
         assert win_rules.rule_choice([[1, 10, 0.1, 2], [2, 8, 0.2, 5], [3, 4, 0.3, 9]], 2) == {2}
         assert win_rules.rule_choice([[1, 10, 0.1, 5], [2, 8, 0.2, 5]], 4) == {1}
+        # 和了確率最大の牌は、丸めた値どうしで見つかる
+        assert win_rules.sets({"wp_best": 0.12345678, "wopts": [[1, 10, 0.123457, 2], [2, 9, 0.1, 5]]}) == ({1}, {1})
+        assert all(win_rules.sets(r)[1] for r in win if r["others_riichi"] == 0 and r["wp_best"] > 0
+                   and r["is_best_win"] and any(o[0] == r["tile"] for o in r["wopts"]))
         out2 = d / "out2"
         analyze.main(["--zip", str(z), "--games", "2", "--min-games", "1", "--top", "2", "--workers", "2",
                       "--out", str(out2), "--reasons"])
