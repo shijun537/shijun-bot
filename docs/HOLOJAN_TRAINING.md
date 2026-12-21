@@ -4,7 +4,7 @@
 流れは「毎日の牌譜で牌譜モデルを作る → それを出発点に、ホロじゃんのルールで自己対戦（PPO）で鍛える」です。
 RiichiLab のランク戦に出すボットは天鳳ルールのままで、この手順の影響を受けません。
 
-ルールの合わせ方は docs/HOLOJAN.md、自己対戦の仕組みは docs/SELFPLAY.md にあります。
+ルールの合わせ方は docs/HOLOJAN.md、自己対戦の仕組みは docs/SELFPLAY.md、PC で小さく試す命令は docs/HOLOJAN_PC_TRIAL.md にあります。
 
 ## 準備の状況
 
