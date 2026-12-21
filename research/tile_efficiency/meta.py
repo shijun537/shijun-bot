@@ -194,8 +194,11 @@ def view2(recs, kyoku_path, min_pre):
                               "tsumo": sum(i["tsumo"] for i in part) / len(part)})
     out = {"riichi": len(items), "median_agree": med, "table": table}
     for key in ("ron", "tsumo"):
-        d = diff(items, key)
-        lo, hi = game_boot(key)
+        try:  # 待ちの枚数の区分のどれにも「高い」と「低い」がそろわないと比べられない（対局が少ないとき）
+            d = diff(items, key)
+            lo, hi = game_boot(key)
+        except (ZeroDivisionError, IndexError):
+            continue
         out[f"diff_{key}"] = {"d": d, "lo": lo, "hi": hi}
     return out
 
@@ -232,7 +235,10 @@ def main(argv=None):
         for t in v2["table"]:
             L.append(f"| {t['wait']} | {t['agree']} | {t['n']} | {pct(t['ron'])} | {pct(t['tsumo'])} |")
         for key, label in (("ron", "ロン和了"), ("tsumo", "ツモ和了")):
-            d = v2[f"diff_{key}"]
+            d = v2.get(f"diff_{key}")
+            if d is None:
+                L.append(f"- {label}の差: 比べられる組がありません（対局が少ないため）")
+                continue
             L.append(f"- {label}の差（高い − 低い、待ちの枚数をそろえた平均）: {100 * d['d']:+.1f} ポイント"
                      f"（95%区間 {100 * d['lo']:+.1f}〜{100 * d['hi']:+.1f}）")
     (args.out / "meta.md").write_text("\n".join(L) + "\n", encoding="utf-8")
