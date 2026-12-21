@@ -66,7 +66,7 @@ winget install --id Kitware.CMake -e
 cd G:\AI\Gemini
 git clone --depth 1 https://github.com/nanomena/mikiri
 cd mikiri
-cmake -S . -B build\native -DCMAKE_WINDOWS_EXPORT_ALL_SYMBOLS=ON
+cmake -S . -B build\native -DCMAKE_WINDOWS_EXPORT_ALL_SYMBOLS=ON "-DCMAKE_C_FLAGS=/arch:AVX2 /D__FMA__" "-DCMAKE_CXX_FLAGS=/arch:AVX2 /D__FMA__"
 cmake --build build\native --config Release
 $dll = (Get-ChildItem build\native -Recurse -Filter "mikiri_c.dll" | Select-Object -First 1).FullName
 $dll
@@ -75,6 +75,7 @@ Test-Path $mj
 python -c "import json, sys; p = sys.argv[1]; d = json.load(open(p, encoding='utf-8')); d['4']['J'] = [1, 1, 1, 5]; json.dump(d, open(p, 'w', encoding='utf-8'), indent=2); print(d['4'])" $mj
 ```
 .dll の場所、True、`'J': [1, 1, 1, 5]` の入った一覧が出ること。出なければビルドの最後の20行を報告。mikiri のコードは MIT。
+**勧める:** `/arch:AVX2 /D__FMA__` を付けると、Miai の1回の推論が 184 ms から 33.6 ms になった（12/21 の PC で測定）。Miai は CPU だけで動くので、Miai を卓に入れる自己対戦と打ち比べでは、ここが速さを決める。AVX2 と FMA の無い CPU では動かないので、そのときはこの2つを外して作る。
 `-DCMAKE_WINDOWS_EXPORT_ALL_SYMBOLS=ON` は、Windows の .dll が関数を外に出すために要る（12/21 の PC で、無いと手順 7 で関数が見つからずに止まった）。すでにこれ無しでビルドしていたら、`build\native` を消してから作り直す。
 
 ## 6. Miai の重みを取る（数分。Shijun さんの了承のあと）
