@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
-from research.tile_efficiency import analyze, meta, report, win_rules  # noqa: E402
+from research.tile_efficiency import analyze, merge_shards, meta, report, win_rules  # noqa: E402
 from research.tile_efficiency.replay import decisions, dora_of, final_ranks  # noqa: E402
 from tileeff import analyze as tileeff_analyze  # noqa: E402
 from tileeff.tiles import parse_tiles  # noqa: E402
@@ -167,6 +167,20 @@ def test_random_games_and_pipeline():
         assert win_rules.sets({"wp_best": 0.12345678, "wopts": [[1, 10, 0.123457, 2], [2, 9, 0.1, 5]]}) == ({1}, {1})
         assert all(win_rules.sets(r)[1] for r in win if r["others_riichi"] == 0 and r["wp_best"] > 0
                    and r["is_best_win"] and any(o[0] == r["tile"] for o in r["wopts"]))
+        # 分けて調べて（--shard）まとめても、分けずに調べたときと同じ記録・同じ集計になる
+        shards = []
+        for i in range(2):
+            sd = d / f"shard{i}"
+            analyze.main(["--zip", str(z), "--games", "3", "--min-games", "1", "--top", "2", "--workers", "2",
+                          "--out", str(sd), "--p2", "0.05", "--p3", "0", "--win-extra", "0", "--shard", f"{i}/2"])
+            shards.append(sd)
+        merged = d / "merged"
+        merge_shards.merge(shards, merged)
+        recsm = [json.loads(x) for x in gzip.open(merged / "decisions.jsonl.gz", "rt")]
+        assert recsm == recsw, "分けた結果が分けない結果と違う"
+        assert json.loads((merged / "bots.json").read_text()) == json.loads((outw / "bots.json").read_text())
+        win_rules.main(["--out", str(merged)])
+        assert json.loads((merged / "win_rules.json").read_text()) == wr
         out2 = d / "out2"
         analyze.main(["--zip", str(z), "--games", "2", "--min-games", "1", "--top", "2", "--workers", "2",
                       "--out", str(out2), "--reasons"])

@@ -91,3 +91,20 @@ rules.py は、何切る練習アプリ向けに、上位ボットの押し引�
 
 report.py は、局の始めの順位とラスとの点差ごとに、立直のない場面で外れのうち打点に寄せた割合と、押し引きの場面で降りた割合を出します。
 RiichiLab のレーティングは対局の順位の並びだけで決まり、天鳳の段位のようにラスだけを重く罰する仕組みは公開資料（https://riichi.dev/docs/rating）に書かれていません。
+
+## 分けて回す（GitHub Actions）
+
+1,916局のように多い対局は、`analyze.py --shard i/n` で n 本に分けて回し、`merge_shards.py` でまとめます。
+どの対局を選ぶか（`--games`・`--seed` と ZIP で決まる）とボットの順位（`--rank-from-rest` を含む）は分けないときと同じで、
+まとめた記録と集計は分けないときと一致します（`tests/test_tile_efficiency_study.py` で確認）。
+
+```
+python -m research.tile_efficiency.analyze --zip <日>.zip ... --games 1916 --seed 20261221 --shard 0/16 --out out/shard0
+（i = 0〜15 で同じように）
+python -m research.tile_efficiency.merge_shards --out out/tile_efficiency out/shard0 out/shard1 ...
+python -m research.tile_efficiency.report
+```
+
+`.github/workflows/tile-efficiency-cloud.yml` はこれを Actions で並列に回します。ブランチ `tile-eff-cloud-run` に push すると動き、
+何を調べるかはそのファイルの `env`（日付・対局数・種・引数・まとめた後に動かすもの・ジョブ数）で決めます。
+公開リポジトリの前提です（1ジョブ4コア）。結果は実行ページの Summary と、Artifacts の `tile-eff-merged` に出ます。

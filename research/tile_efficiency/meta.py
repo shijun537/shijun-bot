@@ -87,7 +87,7 @@ def view1(recs, base, bots, min_dec, min_games):
             p[2] += best - base[sh_bucket(sh)]
     info = {b["name"]: b for b in bots}
     rows = []
-    for name, (n, y, ex) in per.items():
+    for name, (n, y, ex) in sorted(per.items()):  # 名前の順（読んだ順によらず同じ結果にする）
         b = info.get(name)
         if not b or n < min_dec or b["games"] < min_games:
             continue

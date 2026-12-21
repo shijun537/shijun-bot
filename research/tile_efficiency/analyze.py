@@ -254,6 +254,9 @@ def main(argv=None):
     ap.add_argument("--win-max-shanten", type=int, default=1,
                     help="和了確率を計算する場面の向聴数の上限（2向聴以上は重い）")
     ap.add_argument("--win-share", type=float, default=1.0, help="和了確率を計算する場面の割合")
+    ap.add_argument("--shard", default=None,
+                    help="i/n: 選んだ対局のうち、選んだ順で i 番目から n 個おきだけを調べる（0 ≤ i < n）。"
+                         "どの対局を選ぶか・ボットの順位は分けないときと同じ。分けた結果は merge_shards.py でまとめる")
     ap.add_argument("--workers", type=int, default=os.cpu_count() or 1)
     ap.add_argument("--out", type=Path, default=ROOT / "out" / "tile_efficiency")
     args = ap.parse_args(argv)
@@ -349,6 +352,13 @@ def main(argv=None):
         (args.out / "bots.json").write_text(json.dumps({"bots": bots, "top": sorted(top), "min_games": args.min_games,
                                                         "other_rank": "rest"}, ensure_ascii=False, indent=1),
                                             encoding="utf-8")
+
+    if args.shard:  # 選ぶ対局と順位は全体で決めてから、調べる対局だけを分ける
+        si, sn = (int(x) for x in args.shard.split("/"))
+        if not 0 <= si < sn:
+            raise SystemExit(f"--shard は i/n（0 ≤ i < n）です: {args.shard}")
+        order = {g: i for g, i in order.items() if i % sn == si}
+        print(f"分けて調べる: {si}/{sn} で {len(order)} 局")
 
     # Pool は渡した対局を先にどんどん読み込むので、同時に抱える対局の数を絞る（メモリを使いすぎないように）
     slots = threading.Semaphore(args.workers * 4)
