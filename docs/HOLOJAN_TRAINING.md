@@ -53,7 +53,7 @@ $env:PYTHONUTF8 = "1"
 python tools/build_dataset.py --check 200
 python -m training.train --data data/riichilab/games4p --out runs/hj-imit-1221 --preset gpu --device cuda `
     --steps 200000 --batch 1024 --workers 6 --eval-every 2000 --aux `
-    --learn-from ucb --ucb-max 2.50 --min-games 200 --exclude-ids 553,833,885,900,906,842 --exclude-name "miai|distill|pxr"
+    --learn-from ucb --ucb-max 2.50 --min-games 200 --exclude-ids 553,833,885,900,906,842,245 --exclude-name "miai|distill|pxr"
 ```
 
 - **手本は必ず `--learn-from ucb` と外す打ち手の指定で作ります**（ライセンスのため。NOTICE.md）。初期値の top2 のままだと、Miai と pxr の席も手本に入ります。

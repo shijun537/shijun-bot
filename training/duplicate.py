@@ -191,7 +191,7 @@ def play_logged(players, seed, ruleset="tenhou"):
         p.new_game()
     obs = env.reset()
     while not env.done():
-        obs = env.step({s: players[s].act(o) for s, o in obs.items()})
+        obs = env.step({s: players[s].act(o) for s, o in sorted(obs.items())})   # 席の番号順（selfplay/env.py と同じ理由）
     return [int(x) for x in env.scores()], [int(x) for x in env.ranks()], env.mjai_log
 
 
