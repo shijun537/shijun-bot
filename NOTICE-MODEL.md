@@ -66,12 +66,22 @@ https://creativecommons.org/licenses/by/4.0/ ）。変更点: 2026-12-13 00:00 U
 - Miai の手・確率・評価値は、学習の答え（手本、補助の目標、報酬の基準）に使いません。
 - RiichiLab の牌譜で手本にする席からは、Miai 系のボットの席を外します。
 
-Miai Model License 1.0 の第1節は、Miai の重みを相手として評価に使うだけのモデル
-（"models that are merely evaluated against the Models"）を派生モデルに含めていない、と読んでいます。
-このため、上の使い方で育てたモデルは Miai の派生モデルにあたらず、その重みに Miai Model License はかからない、と考えています。
-**要確認:** 公開する前に、`MODEL-LICENSE.txt` の第1節の文言を本文で確かめてください。
-とくに、この文言がはっきり含むのは「評価に使うだけ」です。強化学習の卓の相手として Miai と打たせて育てた場合も
-同じ扱いになるかは、本文で確かめてください（迷うなら作者に問い合わせるか、その版だけ Miai Model License で出す）。
+Miai Model License 1.0 の第1節（mikiri v2612 のリリースの `MODEL-LICENSE.txt`、2026-12-21 に読んだもの）は、
+派生モデル（Derivative Model）を、Miai の重みを改変・ファインチューン・マージ・量子化・枝刈りなどで作り変えたもの、
+または次のような蒸留で Miai のふるまいを再現するように学習したもの、と定めています。
+
+> a model trained to reproduce their behavior through knowledge distillation, including by training on their
+> move recommendations, action probabilities, evaluations, intermediate representations or synthetic examples
+
+そのうえで、次のものは派生モデルにあたらないとしています。
+
+> Ordinary outputs such as game records, analysis and reports are not Derivative Models. Neither are independent
+> software, independently trained models, or models that are merely evaluated against the Models.
+
+このモデルは Miai の重みを作り変えておらず、Miai の推奨手・確率・評価値・中間表現・Miai が作った例を学習の答えにしていません。
+強化学習の卓の相手として Miai と打たせることは、上の派生モデルの定義に挙がっていません。
+このため、このモデルは独立に学習したモデル、または Miai を相手に評価しただけのモデルにあたり、
+Miai Model License はその重みにかからない、と読んでいます。これはこのプロジェクトの読み方で、法的な判断ではありません。
 
 相手として使ったことへの謝辞として、モデルの説明に次の1行を入れることをおすすめします（義務ではないと読んでいます）:
 
@@ -102,7 +112,7 @@ pxr-mahjong（Shintaro Minami 氏）の重みは CC BY-NC 4.0 です。公開す
 - [ ] 1. の重みのライセンスを決め、LICENSE（またはモデルの説明）に書いた
 - [ ] 2. の「変更点」を、公開する版の実際の設定に合わせて書き直した
 - [ ] 手本の席に Miai 系と pxr で打つボットの席が入っていないことを、学習の記録で確かめた
-- [ ] `MODEL-LICENSE.txt` の第1節の文言を確かめた（卓の相手として打たせて育てた場合も含むか）
+- [ ] Miai の手・確率・評価値を学習の答えに使っていないことを、公開する版の学習の記録で確かめた
 - [ ] 蒸留（Miai を先生にする学習）をしていないことを確かめた
 
 ## English summary (draft, not legal advice)
@@ -112,7 +122,10 @@ pxr-mahjong（Shintaro Minami 氏）の重みは CC BY-NC 4.0 です。公開す
   2026-12-13 00:00 UTC only. Credit RiichiLab (riichi.dev), link to the license, and describe changes.
 - **Miai Mahjong by nanomena** (https://riichi.miai.moe/; mikiri engine MIT, weights under Miai Model License 1.0,
   mikiri release v2612) is used only as an opponent and evaluator. Its moves are never training targets, and
-  Miai-family bots are excluded from imitation. We read Section 1 of the Miai Model License as excluding models
-  merely evaluated against the Models from derivatives. Before release, confirm this against the license text,
-  including whether using Miai as a table opponent in reinforcement learning is covered.
+  Miai-family bots are excluded from imitation. Section 1 of the Miai Model License defines Derivative Models as
+  adaptations of the Models or models trained to reproduce their behavior through knowledge distillation, and states
+  that "independently trained models, or models that are merely evaluated against the Models" are not Derivative
+  Models. Playing against Miai as a reinforcement-learning opponent is not listed as derivative, and Miai's moves,
+  probabilities and evaluations are never used as targets, so we read this model as not a Derivative Model.
+  This is the project's reading, not legal advice.
 - **pxr-mahjong weights (CC BY-NC 4.0)** are not used for training, and pxr-based bots are excluded from imitation.
