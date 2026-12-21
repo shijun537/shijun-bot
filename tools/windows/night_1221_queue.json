@@ -1,0 +1,133 @@
+{
+  "_説明": "12/21 夜の並べた実行（docs/HOLOJAN_NIGHT_1221.md）。上から順に回り、どれかが失敗したらそこで止まる。週の上限は案の40時間（Shijun さんが決める）。",
+  "weekly_hours": 40,
+  "jobs": [
+    {
+      "name": "e8-imit",
+      "kind": "cmd",
+      "cmd": [
+        "python",
+        "-m",
+        "training.train",
+        "--data",
+        "data/riichilab/games4p",
+        "--out",
+        "runs/hj-imit-n1221",
+        "--preset",
+        "gpu",
+        "--device",
+        "cuda",
+        "--steps",
+        "200000",
+        "--batch",
+        "1024",
+        "--workers",
+        "6",
+        "--eval-every",
+        "2000",
+        "--aux",
+        "--learn-from",
+        "ucb",
+        "--ucb-max",
+        "2.50",
+        "--min-games",
+        "200",
+        "--exclude-ids",
+        "553,833,885,900,906,842,245",
+        "--exclude-name",
+        "miai|distill|pxr"
+      ]
+    },
+    {
+      "name": "e8-check",
+      "kind": "cmd",
+      "cmd": [
+        "python",
+        "tmp_count/night_check.py",
+        "imit",
+        "runs/hj-imit-n1221"
+      ]
+    },
+    {
+      "name": "r1-s0",
+      "kind": "selfplay",
+      "iterations": 200,
+      "chunk": 20,
+      "args": [
+        "--config",
+        "selfplay/configs/holojan_rtx4060.json",
+        "--init",
+        "runs/hj-imit-n1221/best.pt",
+        "--out",
+        "runs/hj-sp-R1-s0",
+        "--set",
+        "seed=0"
+      ]
+    },
+    {
+      "name": "r1-s0-check",
+      "kind": "cmd",
+      "cmd": [
+        "python",
+        "tmp_count/night_check.py",
+        "sp",
+        "runs/hj-sp-R1-s0",
+        "200"
+      ]
+    },
+    {
+      "name": "var-1v3",
+      "kind": "cmd",
+      "cmd": [
+        "python",
+        "-m",
+        "training.duplicate",
+        "--a",
+        "runs/hj-sp-R1-s0/checkpoints/it_00200.pt",
+        "--b",
+        "miai:J",
+        "--mode",
+        "1v3",
+        "--ruleset",
+        "holojan",
+        "--require-kiriage",
+        "--seed",
+        "30000",
+        "--seeds",
+        "60",
+        "--jobs",
+        "10",
+        "--keep-games",
+        "--out",
+        "runs/var-1v3-r1.json"
+      ]
+    },
+    {
+      "name": "r1-s1",
+      "kind": "selfplay",
+      "iterations": 200,
+      "chunk": 20,
+      "args": [
+        "--config",
+        "selfplay/configs/holojan_rtx4060.json",
+        "--init",
+        "runs/hj-imit-n1221/best.pt",
+        "--out",
+        "runs/hj-sp-R1-s1",
+        "--set",
+        "seed=1"
+      ]
+    },
+    {
+      "name": "r1-s1-check",
+      "kind": "cmd",
+      "cmd": [
+        "python",
+        "tmp_count/night_check.py",
+        "sp",
+        "runs/hj-sp-R1-s1",
+        "200"
+      ]
+    }
+  ]
+}
