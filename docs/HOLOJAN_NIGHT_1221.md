@@ -19,8 +19,9 @@ git switch -c holojan-night origin/holojan-night
 git log --oneline -1
 python tests/test_players.py
 python tests/test_run_queue.py
+python tests/test_training.py
 ```
-どちらも「すべて OK」でなければ止めて報告。
+3つとも「すべて OK」でなければ止めて報告（test_training は数分。「締め切りの時刻で止める（--until）: OK」の行が出ること）。
 
 ### A2. Miai を AVX2 付きで作る（10〜20分。古い build\native は消さずに残す）
 ```
