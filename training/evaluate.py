@@ -14,6 +14,7 @@
   random         合法手からランダム（動作確認用）
   tsumogiri      引いた牌をそのまま切るだけ（いちばん弱い基準）
   rule           向聴数を減らす牌を切り、立直と和了だけする簡単なルール（pxr なしの基準）
+  miai:<ボット>  Miai 麻雀（mikiri）。miai:<ボット>@<重み> で重みも指定（training/miai_player.py）
   <パス>.pt      このリポジトリの学習で作ったチェックポイント（旧版との打ち比べに使う）
 
 pxr を使わずに伸びを測るときは、rule と、ひとつ前の版の .pt を相手にします（docs/TRAINING.md）。
@@ -64,6 +65,9 @@ def make_player(spec, device, seed):
         return RulePlayer() if spec == "rule" else TsumogiriPlayer()
     if spec == "pxr" or spec.startswith("pxr:"):
         return PxrPlayer(spec[4:] or None, device)
+    if spec.startswith("miai:"):
+        from training.miai_player import make_miai_player
+        return make_miai_player(spec)
     from training.model import ModelAgent
     return ModelAgent(spec, device)
 

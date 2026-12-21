@@ -103,6 +103,39 @@ python -m selfplay.train --config selfplay/configs/holojan_rtx4060.json --init r
 
    評価の相手（`eval_opponents`）にも旧版の .pt を足せます。評価の相手を途中で変えると、前の評価と比べられなくなるので、新しい自己対戦を始めるときだけ変えます。
 
+## Miai と打ち比べる（Miai をそのまま使えるかを見る）
+
+Miai 麻雀（RiichiLab の上位）は、順位の重みを mikiri.json のボット設定で変えられます（重みそのものは天鳳ルールで学んだまま）。
+同じ重みで、ボット B（そのまま）と J（ホロじゃんのウマ 5-15 に合わせた設定）をホロじゃんのルールで打ち比べ、
+J が上ならアプリで Miai をそのまま使う道を考えます。ライセンスは NOTICE.md。
+
+1. mikiri をビルドし、重み riichi-4p-2612.safetensors を取る（共有フォルダの holojan/pc-miai-steps.md の手順 2・3）。
+2. mikiri.json（ビルドした mikiri_c の .dll と同じフォルダにあるもの）の `"4"` に、ボット J を1行足す:
+
+   ```
+   "J": [1, 1, 1, 5]
+   ```
+
+   mikiri の換算式（順位の境目ごとの重み × 4 × 12500 / 最後の数）で、1位 +15,000点・2位 +5,000点・3位 −5,000点・4位 −15,000点 になり、
+   ホロじゃんのウマ 5-15 と同じです。ボット B は `[6, 6, 6, 1]`（1位 +450,000点相当。順位をとても重く見る）。
+   J は Miai が学んだ設定の範囲の外かもしれません。それを確かめるのがこの打ち比べです。
+3. 仕組みの確認（数分）と打ち比べ（600半荘）:
+
+   ```
+   $env:PYTHONUTF8 = "1"
+   $env:MIKIRI_LIB = "G:\AI\Gemini\mikiri\build\native\Release\mikiri_c.dll"   # ビルドで出た .dll の場所
+   $env:MIKIRI_BINDINGS = "G:\AI\Gemini\mikiri\bindings\python"
+   $env:MIKIRI_MODEL = "G:\AI\Gemini\miai-weights\riichi-4p-2612.safetensors"
+   python tests/test_miai_player.py
+   python -m training.duplicate --a miai:J --b miai:B --mode 2v2 --seeds 2 --ruleset holojan
+   python -m training.duplicate --a miai:J --b miai:B --mode 2v2 --seeds 100 --ruleset holojan --out runs/miai_j_vs_b.json
+   ```
+
+   - 2行目の短い実行で、出力の `fallbacks` と `errors` が 0 であることを先に見ます（Miai の手が合法手に見つからなかった数と、mikiri のエラーの数）。
+   - 見るもの: 「平均順位点の差 A−B」の95%区間（ウマ 5-15・25000点返しの順位点。大きいほど J が強い）と平均順位の差。
+   - 区間が0をまたがず J が上なら J、J が下なら B。またぐときは `--seeds 200` で1回だけ打ち直し、それでもまたぐなら B（学習した範囲の中の設定）。
+   - 時間: 600半荘 × 4席の推論。holojan/pc-miai-steps.md の手順4で測った「全体で 回/秒」から見積もります（Miai は CPU で動きます）。
+
 ## 天鳳ルールの牌譜を使うときの注意
 
 RiichiLab の牌譜は、ランク戦の天鳳ルールで打たれたボットどうしの対局です。

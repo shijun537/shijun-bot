@@ -13,6 +13,14 @@
 重みのファイルはこのリポジトリには入れていません。`tools/download_weights.py` か、
 bot.py の初回起動のときに、配布元（pxr-mahjong の GitHub Releases）から各自で取得します。
 
+## Miai 麻雀（training/miai_player.py で打ち比べの相手に使う）
+
+- 推論エンジン mikiri: https://github.com/nanomena/mikiri （MIT License、作者 nanomena）。このリポジトリには入れず、各自でビルドします。
+- 重み（riichi-4p-2612.safetensors など）: Miai Model License 1.0（mikiri の v2612 のリリースに MODEL-LICENSE.txt）。このリポジトリには入れません。
+  - 商用を含めて使えます。重み（そこから作ったモデルを含む）を配るときは、同じライセンスで渡し、「Miai Mahjong by nanomena」と https://riichi.miai.moe/ を書き、変更点を書く必要があります。
+  - Miai の手や確率を手本にして学ぶと蒸留（派生モデル）にあたります。このリポジトリの学習では Miai の手を手本にせず、打ち比べと卓の相手だけに使います。
+- training/miai_player.py はこのリポジトリで書いたコードで、mikiri のコードは写していません（Python から mikiri の公開の窓口を呼ぶだけです）。
+
 ## RiichiLab の牌譜（tools/ で取得するデータ）
 
 - 出典: RiichiLab（https://riichi.dev）

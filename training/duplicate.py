@@ -22,8 +22,15 @@
 出力の「同じ精度に要る半荘数」は、席を回さず毎回別の牌山で打つ普通の評価を1としたときの比です。
 0.25 なら、普通の評価の4分の1の半荘数で同じ幅の信頼区間になります。
 
-プレイヤーの指定は training.evaluate と同じ（pxr, pxr:<名前>, random, tsumogiri, rule, <パス>.pt）に加えて、
+プレイヤーの指定は training.evaluate と同じ（pxr, pxr:<名前>, miai:<ボット>, random, tsumogiri, rule, <パス>.pt）に加えて、
   rule:<割合>   rule の打牌を、その割合だけ合法手からランダムに変える（rule との僅差を作る実験用）
+
+ルール（--ruleset）:
+  tenhou   天鳳ルール（初期値。今までと同じ）
+  holojan  ホロじゃんに近いルール（selfplay/env.py）。順位点（ウマ 5-15・25000点返し、
+           selfplay/configs/holojan_rtx4060.json の値）の差も出します。
+  # 例: Miai のボット B と、ホロじゃんのウマに合わせたボット J を打ち比べる（docs/HOLOJAN_TRAINING.md）
+  python -m training.duplicate --a miai:J --b miai:B --mode 2v2 --seeds 100 --ruleset holojan --out miai_j_vs_b.json
 """
 
 import argparse
@@ -154,10 +161,25 @@ def arrangements(mode):
     raise ValueError(mode)
 
 
-def play_logged(players, seed):
+def make_rule(ruleset="tenhou"):
+    from riichienv import GameRule
+    if ruleset == "tenhou":
+        return GameRule.default_tenhou()
+    from selfplay.env import make_rule as sp_rule
+    return sp_rule(ruleset)
+
+
+def holojan_points_config():
+    """ホロじゃんの順位点の設定（ウマ・配給原点・返し点）を、自己対戦の設定ファイルから読む。"""
+    path = Path(__file__).resolve().parents[1] / "selfplay" / "configs" / "holojan_rtx4060.json"
+    cfg = json.loads(path.read_text(encoding="utf-8"))
+    return {k: cfg[k] for k in ("uma", "start_points", "return_points")}
+
+
+def play_logged(players, seed, ruleset="tenhou"):
     """1半荘打って、最終の持ち点・順位・牌譜を返す。"""
-    from riichienv import GameRule, RiichiEnv
-    env = RiichiEnv(game_mode="4p-red-half", rule=GameRule.default_tenhou(), seed=seed)
+    from riichienv import RiichiEnv
+    env = RiichiEnv(game_mode="4p-red-half", rule=make_rule(ruleset), seed=seed)
     for p in {id(p): p for p in players}.values():
         p.new_game()
     obs = env.reset()
@@ -166,8 +188,8 @@ def play_logged(players, seed):
     return [int(x) for x in env.scores()], [int(x) for x in env.ranks()], env.mjai_log
 
 
-def game_record(a_seats, scores, ranks, luck):
-    """1半荘の「A の席の平均 − B の席の平均」。"""
+def game_record(a_seats, scores, ranks, luck, points_cfg=None):
+    """1半荘の「A の席の平均 − B の席の平均」。points_cfg があれば順位点の差（points_diff）も足す。"""
     b_seats = [s for s in range(4) if s not in a_seats]
 
     def diff(xs):
@@ -178,10 +200,15 @@ def game_record(a_seats, scores, ranks, luck):
            "a_mean_rank": sum(ranks[s] for s in a_seats) / len(a_seats)}
     for k in LUCK_KEYS:
         rec["luck_" + k] = diff(luck[k])
+    if points_cfg:
+        from selfplay.reward import placement_points
+        pts = [placement_points(ranks[s], scores[s], points_cfg) for s in range(4)]
+        rec["points"] = pts
+        rec["points_diff"] = diff(pts)
     return rec
 
 
-def play_duplicate(a, b, seeds, mode="1v3", log=print):
+def play_duplicate(a, b, seeds, mode="1v3", log=print, ruleset="tenhou", points_cfg=None):
     """seeds ごとに全部の席割りを打つ。戻り値: シードごとの半荘の記録の並び。"""
     units = []
     for i, seed in enumerate(seeds):
@@ -191,8 +218,8 @@ def play_duplicate(a, b, seeds, mode="1v3", log=print):
                 if hasattr(p, "reseed"):
                     p.reseed(seed * 100 + j)
             players = [a if s in a_seats else b for s in range(4)]
-            scores, ranks, mlog = play_logged(players, seed)
-            games.append(game_record(a_seats, scores, ranks, luck_from_log(mlog)))
+            scores, ranks, mlog = play_logged(players, seed, ruleset)
+            games.append(game_record(a_seats, scores, ranks, luck_from_log(mlog), points_cfg))
         units.append(games)
         if log:
             d = sum(g["rank_diff"] for g in games) / len(games)
@@ -253,7 +280,8 @@ def summarize(units, keys=LUCK_KEYS):
     """シードごとの記録から、差・信頼区間・分散の比べを出す。"""
     G = len(units[0])
     out = {"seeds": len(units), "games": len(units) * G, "games_per_seed": G}
-    for target in ("rank_diff", "score_diff"):
+    targets = ("rank_diff", "score_diff") + (("points_diff",) if "points_diff" in units[0][0] else ())
+    for target in targets:
         unit_y = [_mean([g[target] for g in u]) for u in units]
         unit_c = [[_mean([g["luck_" + k] for g in u]) for k in keys] for u in units]
         unit_y_cv, beta = corrected(unit_y, unit_c)
@@ -289,7 +317,10 @@ def summarize(units, keys=LUCK_KEYS):
 def report(res):
     lines = []
     for target, name, unit in (("rank_diff", "平均順位の差 A−B（小さいほど A が強い）", ".3f"),
-                               ("score_diff", "平均素点の差 A−B（点）", ".0f")):
+                               ("score_diff", "平均素点の差 A−B（点）", ".0f"),
+                               ("points_diff", "平均順位点の差 A−B（大きいほど A が強い）", ".2f")):
+        if target not in res:
+            continue
         r = res[target]
         lines.append(name)
         for k, label in (("duplicate", "席を回す"), ("duplicate_luck", "席を回す＋運の補正")):
@@ -313,15 +344,32 @@ def main(argv=None):
     ap.add_argument("--device", default="cpu")
     ap.add_argument("--out", type=Path, help="結果を JSON で保存する")
     ap.add_argument("--quiet", action="store_true")
+    ap.add_argument("--ruleset", choices=("tenhou", "holojan"), default="tenhou")
+    ap.add_argument("--require-kiriage", action="store_true",
+                    help="holojan のとき、切り上げ満貫の riichienv が入っていなければ止める")
     args = ap.parse_args(argv)
+    points_cfg = None
+    if args.ruleset != "tenhou":
+        from selfplay.env import check_ruleset
+        print("ルール: " + check_ruleset(args.ruleset, args.require_kiriage))
+        points_cfg = holojan_points_config()
 
     a = make_player(args.a, args.device, args.seed)
     b = make_player(args.b, args.device, args.seed + 1) if args.b != args.a else a
     t0 = time.time()
     units = play_duplicate(a, b, range(args.seed, args.seed + args.seeds), args.mode,
-                           log=None if args.quiet else print)
+                           log=None if args.quiet else print, ruleset=args.ruleset, points_cfg=points_cfg)
     res = {"a": args.a, "b": args.b, "mode": args.mode, **summarize(units),
            "seconds": round(time.time() - t0, 1)}
+    if args.ruleset != "tenhou":
+        res["ruleset"] = args.ruleset
+        res["points_config"] = points_cfg
+        res["a_mean_points"] = _mean([sum(g["points"][s] for s in g["a_seats"]) / len(g["a_seats"])
+                                      for u in units for g in u])
+    for p in {id(p): p for p in (a, b)}.values():
+        if hasattr(p, "errors"):   # Miai: 合法手に見つからなかった手とエラーの数（どちらも 0 のはず）
+            res.setdefault("fallbacks", {})[p.name] = p.fallbacks
+            res.setdefault("errors", {})[p.name] = p.errors
     print(json.dumps(res, ensure_ascii=False))
     print(report(res))
     if args.out:
