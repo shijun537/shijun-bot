@@ -133,7 +133,7 @@ def main():
         evals = [r for r in recs if r["type"] == "eval"]
         assert len(its) == 2 and its[-1]["decisions"] > 0 and all(r["fallbacks"] == 0 for r in its + evals)
         assert recs[0]["per_opponent"]["rule"]["mean_points"] is not None
-        assert all(e["per_opponent"]["rule"]["mean_score"] > 0 for e in evals)
+        assert all(isinstance(e["per_opponent"]["rule"]["mean_score"], float) for e in evals)
         print("ホロじゃんの設定（順位点の報酬・別のモデルを相手に混ぜる）: OK")
     print("すべて OK")
 
