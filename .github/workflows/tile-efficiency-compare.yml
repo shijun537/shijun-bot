@@ -2,15 +2,12 @@
 # - 受け入れ最大（今の物差し）と、k枚以内の和了確率（Li & Yan 2019 の step-k value）を、同じ牌譜の同じ場面で比べます。
 # - 分かれた場面で上位ボットがどちらを選ぶか、人が使える決まりにできるかは win_rules.py で集計します。
 # - 先に、変える前のコード（BEFORE_SHA）と変えた後のコードで同じ対局を調べ、今の物差しの記録が1つも変わらないことを確かめます。
-# - このファイルを変えて push したときと、手動のときだけ動きます。定期実行はしません。トークンは使いません。
+# - 手動のときだけ動きます（main に入ってから）。定期実行はしません。トークンは使いません。1向聴で1場面約1秒かかるので、多い対局は PC で回します。
 # - 結果は Summary とログに出します。Artifacts は使いません（保存容量が少ないため）。
 # - 牌譜は RiichiLab (https://riichi.dev) の CC BY 4.0（2026-12-13 以降）。
 name: tile-efficiency-compare
 
 on:
-  push:
-    branches: [tileeff-win-prob]
-    paths: [.github/workflows/tile-efficiency-compare.yml]
   workflow_dispatch:
     inputs:
       games:
@@ -26,7 +23,7 @@ permissions:
   contents: read
 
 env:
-  BEFORE_SHA: c42a8f69125ac9df077433e967c6930d5a2e1023   # 和了確率を足す前のコード
+  BEFORE_SHA: c75c1011a77070aabf528f15f38044b0f07a0b6b   # 和了確率を足す前のコード（tile-efficiency-study）
   GAMES: ${{ inputs.games || '80' }}
   DATE: ${{ inputs.date || '2026-12-19' }}
 
@@ -56,7 +53,7 @@ jobs:
         run: |
           git worktree add /tmp/before "$BEFORE_SHA"
           cd /tmp/before
-          python -m research.tile_efficiency.analyze --zip "$STUDY_ZIP" --games "$GAMES" --minutes 600 \
+          python -m research.tile_efficiency.analyze --zip "$STUDY_ZIP" --games "$GAMES" --minutes 0 \
             --no-depth2 --out /tmp/out-before | tail -3
       - name: 変えた後のコードで調べる（今の物差し＋和了確率）
         run: |
