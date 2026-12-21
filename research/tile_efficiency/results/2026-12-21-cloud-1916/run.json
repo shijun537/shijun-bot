@@ -1,0 +1,42 @@
+{
+ "games_total": 87424,
+ "games_analyzed": 1916,
+ "decisions": 923358,
+ "n_errors": 0,
+ "errors": [],
+ "stopped_by_time": false,
+ "seconds": 3091,
+ "seconds_total": 36696,
+ "shards": 16,
+ "workers": 4,
+ "zips": [
+  "2026-12-13.zip",
+  "2026-12-14.zip",
+  "2026-12-15.zip",
+  "2026-12-16.zip",
+  "2026-12-17.zip",
+  "2026-12-18.zip",
+  "2026-12-19.zip"
+ ],
+ "params": {
+  "games": 1916,
+  "minutes": 0.0,
+  "min_games": 300,
+  "top": 10,
+  "p2": 0.25,
+  "p3": 0.03,
+  "seed": 20261221,
+  "no_depth2": true,
+  "rank_zip": [],
+  "d2_sample": 0.02,
+  "deviation_depth2": false,
+  "rank_from_rest": true,
+  "reasons": false,
+  "light": false,
+  "win_extra": 1,
+  "win_max_shanten": 1,
+  "win_share": 1.0,
+  "workers": 4
+ }
+}
+Cleaning up orphan processes
