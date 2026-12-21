@@ -121,7 +121,8 @@ def collect(path, examples=None, pushfold=None, situation=None, reading=None, wi
             m["random_best"].add(g, r["n_best"] / r["n_opts"])
             if r["keeps"] and r["uk_best"] > 0:
                 m["uk_ratio"].add(g, r["uk"] / r["uk_best"])
-            if r.get("d2"):
+            # 2手先の割合は、外れかどうかに関係なく選んだ場面だけで数える（d2_sample の無い古い記録は d2 のまま）
+            if r.get("d2") and r.get("d2_sample", True):
                 m["is_best2"].add(g, r["is_best2"])
                 m["is_best_nu"].add(g, r["is_best_nu"])
 
@@ -220,7 +221,7 @@ def main(argv=None):
     devres = {f"{a}|{b}": {m: r.result() for m, r in ms.items()} for (a, b), ms in dev.items()}
     (args.out / "results.json").write_text(json.dumps({"groups": res, "deviations": devres}, ensure_ascii=False,
                                                       indent=1), encoding="utf-8")
-    lines = ["| 分け方 | 区分 | 場面数 | 受け入れ最大 | 向聴数を保つ | 受け入れ÷最大 | 無作為の見込み | 2手先も最大（2手先を調べた場面） |",
+    lines = ["| 分け方 | 区分 | 場面数 | 受け入れ最大 | 向聴数を保つ | 受け入れ÷最大 | 無作為の見込み | 2手先も最大（無作為に選んだ場面） |",
              "|---|---|---:|---|---|---|---|---|"]
     order = ["全体", "強さ", "最終順位", "向聴数", "巡目", "他家の立直", "副露", "強さ×他家の立直", "強さ×向聴数",
              "立直なしの場面・強さ×向聴数", "強さ×巡目"]
@@ -231,7 +232,7 @@ def main(argv=None):
             r = {m: x.result() for m, x in ms.items()}
             u = r.get("uk_ratio", {})
             lines.append(f"| {a} | {gb} | {r['is_best']['n']} | {fmt(r['is_best'])} | {fmt(r['keeps'])} | "
-                         f"{'-' if not u.get('n') else f'{100 * u['p']:.1f}%'} | "
+                         f"{'-' if not u.get('n') else format(100 * u['p'], '.1f') + '%'} | "
                          f"{100 * r['random_best']['p']:.1f}% | {fmt(r.get('is_best2'))} |")
     lines += ["", "受け入れ最大でなかった場面の内訳（重なりあり）", "",
               "| 強さ・他家の立直 | 内訳 | 割合 |", "|---|---|---|"]

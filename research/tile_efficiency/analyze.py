@@ -158,7 +158,7 @@ def parse_meta(blob):
 
 
 def _work(args):
-    game_id, events, seed, p2, p3, policy, win_cfg = args
+    game_id, events, seed, p2, p3, policy, d2_sample, win_cfg = args
     if isinstance(events, tuple):  # (ZIP, ファイル名, 番号) なら、このコアで読む
         try:
             events = _load_game(*events)
@@ -169,11 +169,16 @@ def _work(args):
     def depth2(seat, ky, rec):
         s = rec["sh_before"]
         deviation = not rec["is_best"] and rec["others_riichi"] == 0
-        if policy == "reasons":  # 理由を調べるとき: 立直のない場面で受け入れ最大を外した打牌は全部、ほかは1向聴の2割
-            return deviation or (s == 1 and rng.random() < 0.2)
-        if policy == "deviations":  # 外れだけ（多くの対局を調べるとき）
-            return deviation
-        return s == 1 or (s == 2 and rng.random() < p2) or (s >= 3 and rng.random() < p3)
+        # sample: 外れかどうかに関係なく無作為に選んだ場面。「2手先も最大」の割合は、この場面だけで数える
+        # （外れだけに2手先を計算すると、その割合は必ず 0% になってしまうため）
+        if policy == "reasons":  # 理由を調べるとき: 立直のない場面の外れは全部、ほかに1向聴の2割
+            sample = s == 1 and rng.random() < 0.2
+        elif policy == "deviations":  # 外れは全部、ほかに向聴数によらず d2_sample の割合
+            sample = rng.random() < d2_sample
+        else:
+            sample = s == 1 or (s == 2 and rng.random() < p2) or (s >= 3 and rng.random() < p3)
+        rec["d2_sample"] = sample
+        return sample or (policy in ("reasons", "deviations") and deviation)
 
     win = None
     if win_cfg is not None:  # k枚以内の和了確率（別の物差し）。2手先の抽選とは別の乱数を使い、今の結果を変えない
@@ -233,6 +238,8 @@ def main(argv=None):
     ap.add_argument("--no-depth2", action="store_true", help="2手先を計算しない（速い。meta.py 用に多くの対局を調べるとき）")
     ap.add_argument("--rank-zip", action="append", default=[],
                     help="ボットの平均順位を、この別の日の ZIP でも数える（運の影響を分けるため）")
+    ap.add_argument("--d2-sample", type=float, default=0.02,
+                    help="--deviation-depth2 のとき、外れ以外も含めて2手先を計算する場面の割合（「2手先も最大」の列に使う）")
     ap.add_argument("--deviation-depth2", action="store_true",
                     help="2手先は、立直のない場面で受け入れ最大を外した打牌だけ計算する（外れの理由を多くの対局で調べるとき）")
     ap.add_argument("--rank-from-rest", action="store_true",
@@ -349,7 +356,8 @@ def main(argv=None):
             slots.acquire()
             if stop.is_set():
                 return
-            yield (gid, where[gid], zlib.crc32(f"{args.seed}:{gid}".encode()), args.p2, args.p3, policy, win_cfg)
+            yield (gid, where[gid], zlib.crc32(f"{args.seed}:{gid}".encode()), args.p2, args.p3, policy, args.d2_sample,
+                   win_cfg)
 
     t1 = time.time()
     n_games = n_dec = 0
