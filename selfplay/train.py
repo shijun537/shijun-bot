@@ -92,6 +92,10 @@ DEFAULTS = {
     "rollback_after": 2,                # 悪い評価が何回続いたら、いちばん良い版に戻すか
     "rollback_kl_boost": 2.0,           # 戻したときに kl_coef を何倍にするか
     "check_legal": True,                # 選んだ手がすべて合法手かを毎回確かめる
+    # 再現性（同じ種なら同じ結果）。CPU は既定のままで同じ結果になる（tests/test_selfplay.py で確かめる）。
+    # GPU は true にすると、決まった計算の仕方だけを使う（少し遅くなる）。それでも GPU の結果がビット単位で
+    # 同じになるかは PC で確かめるまで分からないので、GPU の実行どうしは統計で比べる（holojan/loops.md）。
+    "deterministic": False,
 }
 
 
@@ -172,6 +176,12 @@ def main(argv=None):
     for p in cfg["opponent_pool"]:
         if not Path(p).exists():
             sys.exit(f"opponent_pool のモデル {p} が見つかりません")
+    if cfg["deterministic"]:
+        import os
+        os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")   # CUDA を使い始める前に
+        torch.use_deterministic_algorithms(True, warn_only=True)
+        torch.backends.cudnn.deterministic = True
+        torch.backends.cudnn.benchmark = False
     rng = random.Random(cfg["seed"])
     torch.manual_seed(cfg["seed"])
     np.random.seed(cfg["seed"])

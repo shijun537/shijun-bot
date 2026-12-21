@@ -93,7 +93,9 @@ def run_games(specs, parallel, ruleset="tenhou", on_points=None, on_end=None, ch
     while active:
         requests, owners = defaultdict(list), {}
         for gid, (env, obs, _, _) in active.items():
-            for seat, o in obs.items():
+            # riichienv は観測を Rust の HashMap から dict にして返すので、席の並びがプロセスごとに変わる。
+            # 並びが変わると、まとめて判断するときの行と乱数の対応が変わり、同じ種でも結果がずれる。席の番号順にそろえる。
+            for seat, o in sorted(obs.items()):
                 p = specs[gid][1][seat]
                 requests[id(p)].append((gid, seat, o))
                 owners[id(p)] = p

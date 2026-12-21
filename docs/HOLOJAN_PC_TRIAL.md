@@ -54,6 +54,7 @@ python -m training.train --data data/riichilab/games4p --out runs/hj-imit-try --
 python -m training.evaluate --candidate runs/hj-imit-try/best.pt --opponent rule --games 200
 ```
 報告してほしいもの: runs/hj-imit-try/log.jsonl の最後の2行、evaluate の平均順位、かかった時間。
+※ hj-imit-try は手本を top2 で作る試しで、Miai と pxr の席も入ります。仕組みの確認だけに使い、どの学習の出発点にもしません（本番は docs/HOLOJAN_TRAINING.md の手順 2、`--learn-from ucb`）。
 
 ## 5. 変更の前と後を同じ条件で比べる
 

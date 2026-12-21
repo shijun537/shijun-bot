@@ -52,8 +52,14 @@ docs/HOLOJAN.md の 1〜3 のとおり、Rust を入れ、`.venv-holojan` を作
 $env:PYTHONUTF8 = "1"
 python tools/build_dataset.py --check 200
 python -m training.train --data data/riichilab/games4p --out runs/hj-imit-1221 --preset gpu --device cuda `
-    --steps 200000 --batch 1024 --workers 6 --eval-every 2000 --aux
+    --steps 200000 --batch 1024 --workers 6 --eval-every 2000 --aux `
+    --learn-from ucb --ucb-max 2.50 --min-games 200 --exclude-ids 553,833,885,900,906,842,245 --exclude-name "miai|distill|pxr"
 ```
+
+- **手本は必ず `--learn-from ucb` と外す打ち手の指定で作ります**（ライセンスのため。NOTICE.md）。初期値の top2 のままだと、Miai と pxr の席も手本に入ります。
+  始めると `runs/hj-imit-1221/players.json` に、打ち手ごとの手本の席の数が出ます。外した打ち手の席が 0 でなければ学習は止まります。
+  外す ID は使う日の範囲ごとに作り直します（共有フォルダの holojan のメモ、または `tmp_count/count_players.py --exclude-name` で名簿を見る）。
+- docs/HOLOJAN_PC_TRIAL.md の `runs/hj-imit-try`（top2 で作った試し）は、仕組みの確認だけに使い、どの学習の出発点にもしません。
 
 - 1行目の確認で「再生できなかった局」が出ないことを先に見ます。切り上げ満貫の riichienv は天鳳ルールの点数も切り上げで計算するので、牌譜の点数と食い違う局が出るかもしれません。
   出た場合は、牌譜モデルだけ公式の riichienv 0.4.12 の環境（`pip install "riichienv==0.4.12"`）で作ります。
@@ -135,6 +141,15 @@ J が上ならアプリで Miai をそのまま使う道を考えます。ライ
    - 見るもの: 「平均順位点の差 A−B」の95%区間（ウマ 5-15・25000点返しの順位点。大きいほど J が強い）と平均順位の差。
    - 区間が0をまたがず J が上なら J、J が下なら B。またぐときは `--seeds 200` で1回だけ打ち直し、それでもまたぐなら B（学習した範囲の中の設定）。
    - 時間: 600半荘 × 4席の推論。holojan/pc-miai-steps.md の手順4で測った「全体で 回/秒」から見積もります（Miai は CPU で動きます）。
+
+## PC で並べて速く回す（12 コア）
+
+- **打ち比べを並べる:** `python -m training.duplicate ... --jobs 10`。牌山ごとに別のプロセスで打ちます。結果は1本ずつ打ったときと同じです（tests/test_duplicate.py で確かめています）。
+  Miai は CPU で動くので、`--jobs` は CPU の数より少し少なく（12 コアなら 10）。GPU のモデル（.pt）どうしを並べると GPU を取り合うので、その場合は `--device cpu` にするか 2〜3 にします。
+- **分けて打って合わせる:** 長い打ち比べは牌山の範囲を分け、`--keep-games --out part1.json` のように残してから、
+  `python -m training.duplicate --merge part1.json part2.json --out all.json` で合わせます。1回で打ったときと同じ集計になります。
+- **長い実行を順番に（1週間の上限つき）:** `python tools/run_queue.py runs/queue.json`。自己対戦は区切りごとに今週の時間を見て、上限で止まり、来週同じコマンドで続きから回ります。
+  使い方は tools/run_queue.py の説明。上限（`weekly_hours`）は Shijun さんが決めます。
 
 ## 天鳳ルールの牌譜を使うときの注意
 
