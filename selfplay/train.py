@@ -10,8 +10,8 @@
   # 設定の一部だけ変える
   python -m selfplay.train ... --set kl_coef=0.5 --set ruleset=holojan
 
-  # ホロじゃん（ルール・切り上げ満貫・順位点の報酬）。ウマと返し点は --set で入れる（docs/HOLOJAN_TRAINING.md）
-  python -m selfplay.train --config selfplay/configs/holojan_rtx4060.json --init runs/hj-imit/best.pt --out runs/hj-sp1 --set uma="[...]" --set return_points=...
+  # ホロじゃん（ルール・切り上げ満貫・ウマ 5-15 の順位点の報酬。docs/HOLOJAN_TRAINING.md）
+  python -m selfplay.train --config selfplay/configs/holojan_rtx4060.json --init runs/hj-imit/best.pt --out runs/hj-sp1
 
 出力（--out の中）:
   checkpoints/it_00010.pt …  保存した版すべて（training.evaluate や ModelAgent でそのまま読めます）

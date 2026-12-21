@@ -1,5 +1,5 @@
 {
-  "_説明": "ホロじゃんの設定が CPU で最後まで通るかを数分で見る設定（tiny_cpu.json と同じ数値）。強さは測れません。ウマ（uma）と返し点（return_points）は --set で入れます",
+  "_説明": "ホロじゃんの設定が CPU で最後まで通るかを数分で見る設定（tiny_cpu.json と同じ数値）。強さは測れません。ウマと返し点は holojan-guide の site/src/data/holojan-rules.csv（四人麻雀: 順位ウマ 5-15、25000点返し・オカなし）から",
   "device": "cpu",
   "iterations": 3,
   "games_per_iter": 4,
@@ -22,8 +22,13 @@
   "ruleset": "holojan",
   "require_kiriage": true,
   "reward_mode": "uma_oka",
-  "uma": null,
+  "uma": [
+    15,
+    5,
+    -5,
+    -15
+  ],
   "start_points": 25000,
-  "return_points": null,
+  "return_points": 25000,
   "placement_scale": 0.02
 }

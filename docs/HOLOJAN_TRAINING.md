@@ -13,27 +13,27 @@ RiichiLab のランク戦に出すボットは天鳳ルールのままで、こ�
 | ホロじゃんに近いルールの卓（`ruleset=holojan`） | 済み（#7） |
 | 切り上げ満貫の riichienv（`tools/build_riichienv_kiriage.py`） | コードは済み。PC ではまだ作っていない（Rust と Visual Studio の C++ ビルドツールが要る） |
 | 自己対戦の土台と、偏りを防ぐ仕組み（引き寄せ・相手を混ぜる・外の相手だけで評価・巻き戻し） | 済み（#14） |
-| 順位点（ウマ・オカ）の報酬（`reward_mode=uma_oka`） | 済み（この変更）。**ウマと返し点の数値が未定** |
+| 順位点（ウマ・オカ）の報酬（`reward_mode=uma_oka`） | 済み（この変更）。ウマ 5-15、25000点返し |
 | 別の牌譜モデルを卓に混ぜる（`opponent_pool`） | 済み（この変更） |
 | 毎日の牌譜の取得と変換（`tools/daily_local.py`） | 済み（#17）。12/13〜の牌譜が `data\riichilab\games4p` に入る |
 | 出発点の牌譜モデル（`best.pt`） | まだ無い。下の手順2で作る |
 
-## 決めること: ウマと返し点
+## ウマと返し点
 
-`selfplay/configs/holojan_*.json` の `uma`（1位〜4位、1000点を1とする、合計0）と `return_points`（返し点）は空にしてあります。
-入れないまま動かすと、理由を出して止まります。値が決まったら設定ファイルに書くか、`--set` で渡します。
+`selfplay/configs/holojan_*.json` には、ホロじゃんの四人麻雀ルールの値を入れてあります。
+出典は holojan-guide リポジトリの `site/src/data/holojan-rules.csv`（`yonma-uma`・`yonma-genten`）です。
 
-```
---set "uma=[30, 10, -10, -30]" --set return_points=30000
-```
+| 項目 | 値 |
+|---|---|
+| 順位ウマ | 5-15（1位 +15 / 2位 +5 / 3位 −5 / 4位 −15） |
+| 配給原点・返し点 | 25000点・25000点返し（オカなし） |
+| 1位必要点数 | 30000点（届かなければ延長戦。半荘戦は西場まで） |
 
-- 順位点 = (最終持ち点 − 返し点) / 1000 + ウマ + (1位ならオカ)。オカ = (返し点 − 配給原点) × 4 / 1000。
-- オカが無いルールなら `return_points` を配給原点と同じ 25000 にします（riichienv の対局は 25000 点で始まります）。
+- 順位点 = (最終持ち点 − 25000) / 1000 + ウマ。オカが無いので、1位に足す分はありません。
 - 報酬は順位点 × `placement_scale`（初期値 0.02。順位点 50 で報酬 1）です。
 - 学習中の評価で「良い・悪い」を決めるのは、今まで通り平均順位です。順位点は記録と画面の表示に足しました（`mean_points`）。
-
-ランク戦のポイントがウマ・オカではなく「順位ごとの増減」だけなら、`reward_mode` を `rank` のままにして、
-`rank_reward` にその増減を比で入れる方が合います（例: +60, +30, 0, −90 なら `[1.0, 0.5, 0, -1.5]`）。
+- ランクポイントの順位ごとの増減は、holojan-guide でも未確認のままです。ここでは使いません。
+- riichienv の半荘で、1位必要点数に届かないときの延長（西入）がホロじゃんと同じ形かは、まだ確かめていません（docs/HOLOJAN.md の「まだ違うところ」）。
 
 ## 手順（Windows + RTX 4060）
 
@@ -64,14 +64,14 @@ python -m training.train --data data/riichilab/games4p --out runs/hj-imit-1221 -
 ```
 python tests/test_selfplay.py
 python -m selfplay.train --config selfplay/configs/holojan_tiny_cpu.json --init runs/hj-imit-1221/best.pt `
-    --out runs/hj-try --set "uma=[...]" --set return_points=...
+    --out runs/hj-try
 ```
 
 ### 4. 本番
 
 ```
 python -m selfplay.train --config selfplay/configs/holojan_rtx4060.json --init runs/hj-imit-1221/best.pt `
-    --out runs/hj-sp1 --set "uma=[...]" --set return_points=...
+    --out runs/hj-sp1
 ```
 
 止めても `--resume` で続きから始まります。見方は docs/SELFPLAY.md の「様子を見る」と同じです。

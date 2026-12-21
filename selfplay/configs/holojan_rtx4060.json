@@ -1,5 +1,5 @@
 {
-  "_説明": "ホロじゃんのルールで RTX 4060 で回す設定（rtx4060.json と同じ数値に、ルール・切り上げ満貫・順位点の報酬を足したもの）。ウマ（uma）と返し点（return_points）はまだ決まっていないので空です。--set で入れないと止まります（docs/HOLOJAN_TRAINING.md）",
+  "_説明": "ホロじゃんのルールで RTX 4060 で回す設定（rtx4060.json と同じ数値に、ルール・切り上げ満貫・順位点の報酬を足したもの）。ウマと返し点は holojan-guide の site/src/data/holojan-rules.csv（四人麻雀: 順位ウマ 5-15、25000点返し・オカなし）から",
   "device": "cuda",
   "iterations": 3000,
   "games_per_iter": 64,
@@ -27,8 +27,13 @@
   "ruleset": "holojan",
   "require_kiriage": true,
   "reward_mode": "uma_oka",
-  "uma": null,
+  "uma": [
+    15,
+    5,
+    -5,
+    -15
+  ],
   "start_points": 25000,
-  "return_points": null,
+  "return_points": 25000,
   "placement_scale": 0.02
 }
