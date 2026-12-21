@@ -1,10 +1,10 @@
-"""一時的な測定（計画づくり用、マージしない）。Miai（mikiri）の1判断あたりの時間を、PC の CPU で測る。
+"""Miai（mikiri）の1判断あたりの時間を、PC の CPU で測る。
 
 RiichiLab の牌譜（data/riichilab/games4p/<日付>/*.json.gz、MJAI の JSONL）を、1席ぶんの見え方に直して
 mikiri のセッションに1イベントずつ流し、推論が走った呼び出し（frames_consumed > 0）の数と時間を数える。
 Miai の返事は使わず、牌譜の手をそのまま流す（速さだけを見るため）。
 
-  python tmp_count/miai_speed.py --bindings ..\\mikiri\\bindings\\python --lib <mikiri_c.dll> `
+  python tools/miai_speed.py --bindings ..\\mikiri\\bindings\\python --lib <mikiri_c.dll> `
       --model ..\\miai-weights\\riichi-4p-2612.safetensors --logs data\\riichilab\\games4p\\2026-12-20 --games 5 --workers 1,6,10
 
 --dry-run を付けると mikiri を読まずに、牌譜の読み込みと見え方の直し方だけを確かめる。

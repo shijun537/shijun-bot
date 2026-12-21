@@ -58,7 +58,7 @@ python -m training.train --data data/riichilab/games4p --out runs/hj-imit-1221 -
 
 - **手本は必ず `--learn-from ucb` と外す打ち手の指定で作ります**（ライセンスのため。NOTICE.md）。初期値の top2 のままだと、Miai と pxr の席も手本に入ります。
   始めると `runs/hj-imit-1221/players.json` に、打ち手ごとの手本の席の数が出ます。外した打ち手の席が 0 でなければ学習は止まります。
-  外す ID は使う日の範囲ごとに作り直します（共有フォルダの holojan のメモ、または `tmp_count/count_players.py --exclude-name` で名簿を見る）。
+  外す ID は使う日の範囲ごとに作り直します（共有フォルダの holojan のメモ、または `tools/count_players.py --exclude-name` で名簿を見る）。
 - docs/HOLOJAN_PC_TRIAL.md の `runs/hj-imit-try`（top2 で作った試し）は、仕組みの確認だけに使い、どの学習の出発点にもしません。
 
 - 1行目の確認で「再生できなかった局」が出ないことを先に見ます。切り上げ満貫の riichienv は天鳳ルールの点数も切り上げで計算するので、牌譜の点数と食い違う局が出るかもしれません。

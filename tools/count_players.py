@@ -1,9 +1,9 @@
-"""一時的な集計（計画づくり用、マージしない）。牌譜の ZIP の games.json から、打ち手（ボット）単位で絞ったときに
+"""牌譜の ZIP の games.json から、打ち手（ボット）単位で絞ったときに
 何局・何場面残るか、残った打ち手が別の日にも強いかを数える。
 
-  python tmp_count/count_players.py data/riichilab/archives/*.zip --rank-days 4 --sample-games 100
+  python tools/count_players.py data/riichilab/archives/*.zip --rank-days 4 --sample-games 100
   # Miai 系・pxr などを手本から外したときも数える（2026-12-21 追加。付けなければ出力は前と同じ）
-  python tmp_count/count_players.py data/riichilab/archives/*.zip --exclude-ids 553,833,885,900,906,842 --exclude-name "miai|distill|pxr"
+  python tools/count_players.py data/riichilab/archives/*.zip --exclude-ids 553,833,885,900,906,842 --exclude-name "miai|distill|pxr"
 """
 import argparse
 import gzip
