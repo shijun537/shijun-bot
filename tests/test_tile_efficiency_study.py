@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
-from research.tile_efficiency import analyze, merge_shards, meta, report, win_rules  # noqa: E402
+from research.tile_efficiency import analyze, merge_shards, meta, report, rules, win_rules  # noqa: E402
 from research.tile_efficiency.replay import decisions, dora_of, final_ranks  # noqa: E402
 from tileeff import analyze as tileeff_analyze  # noqa: E402
 from tileeff.tiles import parse_tiles  # noqa: E402
@@ -111,6 +111,50 @@ def test_small_game():
     print("手で書いた1局: OK")
 
 
+def test_pushfold_splits():
+    """立直者に親がいるか（riichi_dealer）の記録と、rules.py の押し引きの分け直し。"""
+    tehai = ["2m", "3m", "9m", "4p", "5p", "9p", "1s", "2s", "3s", "6s", "7s", "8s", "E"]
+    other = ["?"] * 13
+
+    def one(oya):
+        ev = [{"type": "start_game", "names": ["a", "b", "c", "d"]},
+              {"type": "start_kyoku", "bakaze": "E", "kyoku": oya + 1, "honba": 0, "kyotaku": 0, "oya": oya,
+               "dora_marker": "1s", "scores": [25000] * 4, "tehais": [tehai, other, other, other]},
+              {"type": "tsumo", "actor": 1, "pai": "?"}, {"type": "reach", "actor": 1},
+              {"type": "dahai", "actor": 1, "pai": "9m", "tsumogiri": True}, {"type": "reach_accepted", "actor": 1},
+              {"type": "tsumo", "actor": 0, "pai": "N"}, {"type": "dahai", "actor": 0, "pai": "9m", "tsumogiri": False},
+              {"type": "end_kyoku"}, {"type": "end_game"}]
+        return list(decisions(ev))
+    r1, r2 = one(1)[0], one(2)[0]
+    assert r1["others_riichi"] == 1 and r1["riichi_dealer"] is True and r2["riichi_dealer"] is False, (r1, r2)
+    assert r1["safe"] and r1["is_best"] == r2["is_best"] and r1["sh_before"] == r2["sh_before"], (r1, r2)
+
+    # rules.py: 親の立直では降り、子の立直では押す上位ボットを作り、例外が見つかって採られるか
+    def scene(g, dealer, push, turn=8):
+        return {"g": g, "tier": "top", "others_riichi": 1, "any_safe": True, "best_safe": False, "n_dora": 0,
+                "sh_before": 1, "safe": not push, "is_best": push, "turn": turn, "riichi_dealer": dealer}
+    recs = [scene(f"g{i}", d, not d) for i in range(200) for d in (False, False, True)]
+    with tempfile.TemporaryDirectory() as d:
+        out = Path(d)
+        (out / "run.json").write_text(json.dumps({"zips": ["x"], "games_analyzed": 200, "params": {"light": True}}))
+        with gzip.open(out / "decisions.jsonl.gz", "wt") as f:
+            f.writelines(json.dumps(r) + "\n" for r in recs)
+        rules.main(["--out", str(out)])
+        res = json.loads((out / "rules.json").read_text())
+        sp = res["pushfold_splits"]["立直者に親がいるか"]
+        assert res["pushfold_rule"] == ["1向聴は押す"], res["pushfold_rule"]
+        assert sp["exceptions"] == ["1向聴・ドラ0枚・親の立直ありは降りる"] and sp["adopt"], sp
+        assert sp["with_exceptions"]["p"] == 1.0 and abs(sp["base"]["p"] - 2 / 3) < 1e-9, sp
+        assert res["pushfold_splits"]["巡目"]["exceptions"] == [], res["pushfold_splits"]["巡目"]
+        # riichi_dealer の無い古い記録なら分け直しは書かない（元の出力のまま）
+        with gzip.open(out / "decisions.jsonl.gz", "wt") as f:
+            f.writelines(json.dumps({k: v for k, v in r.items() if k != "riichi_dealer"}) + "\n" for r in recs)
+        rules.main(["--out", str(out)])
+        assert "pushfold_splits" not in json.loads((out / "rules.json").read_text())
+        assert "分け直し" not in (out / "rules.md").read_text()
+    print("押し引きの分け直し: OK")
+
+
 def test_random_games_and_pipeline():
     from test_tools import random_game_events
     games = [random_game_events(s) for s in range(4)]
@@ -204,5 +248,6 @@ def test_random_games_and_pipeline():
 if __name__ == "__main__":
     test_dora()
     test_small_game()
+    test_pushfold_splits()
     test_random_games_and_pipeline()
     print("すべて OK")

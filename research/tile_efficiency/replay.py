@@ -82,6 +82,7 @@ class Kyoku:
         self.discards = [0] * 4                 # 自分の打牌の回数（巡目の代わり）
         self.bakaze = WINDS.get(e.get("bakaze", "E"), 27)
         oya = e.get("oya", 0)
+        self.oya = oya
         self.jikaze = [27 + (s - oya) % 4 for s in range(4)]
         # 局の始めの順位（点数が同じなら席の番号が小さい方が上。final_ranks と同じ決め方）
         sc = e.get("scores")
@@ -242,6 +243,8 @@ def _record(k: Kyoku, seat: int, tile: int, e, kyoku_no, game_id, depth2, light=
         # 手の打点の目安: 手牌と副露にあるドラ・赤5の枚数（打牌の前、14枚で数える）
         rec["n_dora"] = (sum(hand[d] for d in k.dora) + sum(k.meld_tiles[seat].count(d) for d in k.dora)
                          + sum(k.reds[seat]) + k.meld_reds[seat])
+        # 相手の打点の目安: 立直（宣言中を含む）した他家に親がいるか（Mizukami & Tsuruoka 2015 の相手モデルを参考に）
+        rec["riichi_dealer"] = k.oya in others_riichi
     if safe_vs:
         rec["safe"] = all(tile in sv for sv in safe_vs)
         rec["best_safe"] = any(all(b in sv for sv in safe_vs) for b in best)
