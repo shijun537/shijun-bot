@@ -25,8 +25,8 @@ on:
         description: "analyze.py に渡すほかの引数"
         default: "--minutes 0 --rank-from-rest --min-games 300 --no-depth2 --win-extra 1"
       post:
-        description: "まとめた後に動かすもの（report win_rules meta から空白区切り）"
-        default: "report win_rules meta"
+        description: "まとめた後に動かすもの（report win_rules meta rules から空白区切り）"
+        default: "report win_rules meta rules"
       shards:
         description: "分けるジョブの数（20まで）"
         default: "16"
@@ -40,7 +40,7 @@ env:
   GAMES: ${{ inputs.games || '1916' }}
   SEED: ${{ inputs.seed || '20261221' }}
   ARGS: ${{ inputs.args || '--minutes 0 --rank-from-rest --min-games 300 --no-depth2 --win-extra 1' }}
-  POST: ${{ inputs.post || 'report win_rules meta' }}
+  POST: ${{ inputs.post || 'report win_rules meta rules' }}
   SHARDS: ${{ inputs.shards || '16' }}
 
 jobs:
@@ -141,7 +141,9 @@ jobs:
                        { echo; cat out/tile_efficiency/win_rules.md; } >> "$GITHUB_STEP_SUMMARY" ;;
               (meta) python -m research.tile_efficiency.meta > /dev/null
                        { echo; cat out/tile_efficiency/meta.md; } >> "$GITHUB_STEP_SUMMARY" ;;
-              (*) echo "::error::post は report・win_rules・meta です: $p"; exit 1 ;;
+              (rules) python -m research.tile_efficiency.rules > /dev/null
+                       { echo; cat out/tile_efficiency/rules.md; } >> "$GITHUB_STEP_SUMMARY" ;;
+              (*) echo "::error::post は report・win_rules・meta・rules です: $p"; exit 1 ;;
             esac
           done
           python - <<'PY' >> "$GITHUB_STEP_SUMMARY"

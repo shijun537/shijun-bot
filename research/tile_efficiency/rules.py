@@ -334,6 +334,9 @@ def main(argv=None):
                and push.get((sh_bucket(r["sh_before"]), dora_bucket(r["n_dora"]))) is False]
     cand_yk = [r for r in recs_yk if not r["is_best"] and not r["cut_iso_yakuhai"] and "hand" in r
                and keep.get((turn_bucket(r["turn"]), seen_bucket(r.get("iso_yakuhai_seen", 0))))]
+    key = lambda r: (r["g"], r["seat"], r["ky"], r["turn"])  # noqa: E731  読んだ順によらず同じ問題を選ぶ
+    cand_pf.sort(key=key)
+    cand_yk.sort(key=key)
     rng.shuffle(cand_pf)
     rng.shuffle(cand_yk)
     n_pf = min(len(cand_pf), args.problems // 2)
