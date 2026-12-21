@@ -180,7 +180,8 @@ def _work(args):
         rng_w = random.Random(seed ^ 0x5EED)
 
         def win(seat, ky, rec):
-            if rec["sh_before"] > max_sh or rng_w.random() >= share:
+            # 他家の立直がある場面は数えない（和了確率は自分のツモだけの計算なので、比べる意味が薄く、重い）
+            if rec["sh_before"] > max_sh or rec["others_riichi"] > 0 or rng_w.random() >= share:
                 return None
             return extra
 

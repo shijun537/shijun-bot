@@ -60,8 +60,9 @@ jobs:
             --no-depth2 --out /tmp/out-before | tail -3
       - name: 変えた後のコードで調べる（今の物差し＋和了確率）
         run: |
-          python -m research.tile_efficiency.analyze --zip "$STUDY_ZIP" --games "$GAMES" --minutes 600 \
+          python -m research.tile_efficiency.analyze --zip "$STUDY_ZIP" --games "$GAMES" --minutes 55 \
             --no-depth2 --win-extra 1 --win-max-shanten 1 --out out/tile_efficiency | tail -3
+          # 和了確率の計算は1向聴で1場面約1秒かかるので、時間で打ち切ることがある（比べるのは調べ終えた対局だけ）
       - name: 今の物差しの記録が変わっていないか
         run: |
           python - <<'PY'
@@ -70,12 +71,13 @@ jobs:
           def load(p):
               key = lambda r: (r["g"], r["seat"], r["ky"], r["turn"])
               return sorted((json.loads(x) for x in gzip.open(p, "rt")), key=key)
-          a = load("/tmp/out-before/decisions.jsonl.gz")
           b = load("out/tile_efficiency/decisions.jsonl.gz")
+          games = {r["g"] for r in b}
+          a = [r for r in load("/tmp/out-before/decisions.jsonl.gz") if r["g"] in games]
           b0 = [{k: v for k, v in r.items() if k not in new} for r in b]
           same = a == b0
           n_win = sum("wp" in r for r in b)
-          print(f"場面数 変える前 {len(a)} / 変えた後 {len(b)}、和了確率を計算した場面 {n_win}、今の物差しの記録の一致: {same}")
+          print(f"対局 {len(games)}、場面数 変える前 {len(a)} / 変えた後 {len(b)}、和了確率を計算した場面 {n_win}、今の物差しの記録の一致: {same}")
           with open(__import__("os").environ["GITHUB_STEP_SUMMARY"], "a") as f:
               f.write(f"## 変える前と後の今の物差し\n\n場面数 {len(a)} / {len(b)}、記録の一致: **{same}**\n\n")
           sys.exit(0 if same else 1)
