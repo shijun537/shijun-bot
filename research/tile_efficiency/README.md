@@ -52,3 +52,21 @@ kuikae（喰い替え）で切れない牌も選択肢に入れています。�
 
 牌譜は RiichiLab (https://riichi.dev) が公開しているもので、2026-12-13 00:00 UTC 以降の対局は CC BY 4.0 です
 （https://creativecommons.org/licenses/by/4.0/）。このフォルダの結果は、その牌譜から数を集計したもので、牌譜そのものは含みません。
+
+## 毎回同じ物差しで測る
+
+比べる数字は、同じ対局の集合・同じ抽出で数えます。次の3つを守ると、PC の速さやコアの数が違っても結果は同じになります。
+
+- `--minutes 0`: 時間で止めず、`--games` 局を全部調べる（時間で止めると、PC の速さで調べる対局が変わります）
+- `--seed`: 選ぶ対局を決める数。2手先の抽出も対局ごとにこの数から決まるので、同じ数なら同じ場面を数えます
+- `--deviation-depth2`: 2手先は「立直のない場面で受け入れ最大を外した打牌」に全部使い、抽出はしません
+
+`--rank-from-rest` を付けると、ボットの平均順位を「調べなかった対局」だけでも数え、meta.py の運が入らない順位に使います（別の日の ZIP が要りません）。
+同じ ZIP・同じ引数で、コアの数を 2 と 3 に変えても記録が1件も違わないことを確かめています。
+
+```
+python -m research.tile_efficiency.analyze --zip <7日分の ZIP を1つずつ> --games 3000 --minutes 0 --seed 20261221 --deviation-depth2 --rank-from-rest --min-games 300 --out out\tile_efficiency_v2
+python -m research.tile_efficiency.report --out out\tile_efficiency_v2
+python -m research.tile_efficiency.meta --out out\tile_efficiency_v2
+```
+

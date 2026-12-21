@@ -20,6 +20,7 @@ import random
 import sys
 import threading
 import time
+import zlib
 from collections import defaultdict
 from multiprocessing import Pool
 from pathlib import Path
@@ -222,7 +223,8 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--zip", action="append", required=True, help="download_archives.py で取った ZIP")
     ap.add_argument("--games", type=int, default=800, help="調べる対局数（無作為に選ぶ）")
-    ap.add_argument("--minutes", type=float, default=25, help="打牌を調べる時間の上限（分）")
+    ap.add_argument("--minutes", type=float, default=25,
+                    help="打牌を調べる時間の上限（分）。0 なら時間で止めず、--games 局を全部調べる（毎回同じ対局になる）")
     ap.add_argument("--min-games", type=int, default=100, help="平均順位を出すボットの最少対局数")
     ap.add_argument("--top", type=int, default=10, help="平均順位で上から何体を「上位」とするか")
     ap.add_argument("--p2", type=float, default=0.25, help="2向聴の場面で2手先まで調べる割合")
@@ -233,6 +235,8 @@ def main(argv=None):
                     help="ボットの平均順位を、この別の日の ZIP でも数える（運の影響を分けるため）")
     ap.add_argument("--deviation-depth2", action="store_true",
                     help="2手先は、立直のない場面で受け入れ最大を外した打牌だけ計算する（外れの理由を多くの対局で調べるとき）")
+    ap.add_argument("--rank-from-rest", action="store_true",
+                    help="ボットの平均順位を、調べなかった対局だけからも数える（調べた対局の運が入らない。--rank-zip の代わり）")
     ap.add_argument("--reasons", action="store_true",
                     help="外れの理由を調べる設定（外れは全部2手先まで計算し、上位ボットのいる対局を先に調べる）")
     ap.add_argument("--win-extra", type=int, default=None,
@@ -310,7 +314,7 @@ def main(argv=None):
         (args.out / "bots.json").write_text(json.dumps({"bots": bots, "top": sorted(top), "min_games": args.min_games},
                                                        ensure_ascii=False, indent=1), encoding="utf-8")
 
-    # 2. 無作為に選んだ対局の打牌を調べる
+    # 2. 無作為に選んだ対局の打牌を調べる（どの対局を選ぶかは --seed と ZIP の中身だけで決まる）
     rng = random.Random(args.seed)
     pick = sorted(games)
     rng.shuffle(pick)
@@ -318,6 +322,23 @@ def main(argv=None):
         pick.sort(key=lambda g: not any(n in top for n in (games[g][0] or [])))
     order = {g: i for i, g in enumerate(pick[:args.games])}
     pick = set(order)
+    if args.rank_from_rest:  # 調べない対局だけで数えた平均順位（meta.py の「運が入らない」順位に使う）
+        rest = defaultdict(lambda: [0, 0])
+        for gid, (names, ranks) in games.items():
+            if gid in pick or not names:
+                continue
+            for n, r in zip(names, ranks):
+                rest[n][0] += 1
+                rest[n][1] += r
+        for b in bots:
+            o = rest.get(b["name"])
+            b["other_day_games"] = o[0] if o else 0
+            b["other_day_avg_rank"] = o[1] / o[0] if o else None
+        print(f"調べない対局での平均順位: {sum(1 for b in bots if b['other_day_games'] >= args.min_games)} 体が"
+              f"{args.min_games}局以上")
+        (args.out / "bots.json").write_text(json.dumps({"bots": bots, "top": sorted(top), "min_games": args.min_games,
+                                                        "other_rank": "rest"}, ensure_ascii=False, indent=1),
+                                            encoding="utf-8")
 
     # Pool は渡した対局を先にどんどん読み込むので、同時に抱える対局の数を絞る（メモリを使いすぎないように）
     slots = threading.Semaphore(args.workers * 4)
@@ -328,7 +349,7 @@ def main(argv=None):
             slots.acquire()
             if stop.is_set():
                 return
-            yield (gid, where[gid], rng.randrange(1 << 30), args.p2, args.p3, policy, win_cfg)
+            yield (gid, where[gid], zlib.crc32(f"{args.seed}:{gid}".encode()), args.p2, args.p3, policy, win_cfg)
 
     t1 = time.time()
     n_games = n_dec = 0
@@ -354,7 +375,7 @@ def main(argv=None):
             n_dec += len(recs)
             if n_games % 50 == 0:
                 print(f"  {n_games} 局 {n_dec} 場面  {time.time() - t1:.0f}秒", flush=True)
-            if time.time() - t1 > args.minutes * 60:
+            if args.minutes > 0 and time.time() - t1 > args.minutes * 60:
                 stopped = True
                 stop.set()
                 for _ in range(args.workers * 8):
