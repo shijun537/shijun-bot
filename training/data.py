@@ -1,5 +1,6 @@
 """学習用の牌譜（tools/build_dataset.py が作る 1局1ファイルの gzip JSONL）から、
-(盤面の特徴, 合法手の mask, 実際に打たれた手の番号) を作って流す。
+(盤面の特徴, 合法手の mask, 実際に打たれた手の番号, その席の最終順位, その局の収支) を作って流す。
+最終順位と局の収支は、--aux で「一緒に予測させる」ときの答えに使います（使わないときは無視されます）。
 
 判断の場面は牌譜からその場で作ります（全部を書き出すと 1日ぶんで数十GBになるため）。
 """
@@ -66,12 +67,12 @@ class DecisionStream(IterableDataset):
         for f in files:
             try:
                 seats = seats_to_learn(f, self.learn_from)
-                for seat, obs, act in iter_decisions(f, seats):
+                for seat, obs, act, rank, delta in iter_decisions(f, seats, with_labels=True):
                     x, m = features(obs)
                     a = act.encode()
                     if not m[a]:      # 牌譜の手が合法手に無い場面は使わない（ルールの違いなど）
                         continue
-                    yield x.copy(), m.copy(), a
+                    yield x.copy(), m.copy(), a, rank, delta
             except Exception as e:  # 1局の読み込み失敗で学習を止めない
                 print(f"読めなかった局: {Path(f).name}（{str(e)[:120]}）", file=sys.stderr)
 
@@ -99,7 +100,10 @@ class DecisionStream(IterableDataset):
 
 
 def collate(batch):
+    """(特徴, mask, 手, 最終順位, 局の収支) の tensor を返す。"""
     x = torch.from_numpy(np.stack([b[0] for b in batch]))
     m = torch.from_numpy(np.stack([b[1] for b in batch]))
     y = torch.tensor([b[2] for b in batch], dtype=torch.long)
-    return x, m, y
+    rank = torch.tensor([b[3] for b in batch], dtype=torch.long)
+    delta = torch.tensor([b[4] for b in batch], dtype=torch.float32)
+    return x, m, y, rank, delta

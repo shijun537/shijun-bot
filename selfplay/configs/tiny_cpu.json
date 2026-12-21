@@ -1,0 +1,19 @@
+{
+  "_説明": "CPU で数分だけ動かして、仕組みが最後まで通るかを見る設定。強さは測れません",
+  "device": "cpu",
+  "iterations": 3,
+  "games_per_iter": 4,
+  "parallel_games": 4,
+  "ppo_epochs": 2,
+  "minibatch": 256,
+  "lr": 1e-4,
+  "value_lr": 1e-3,
+  "value_preset": "tiny",
+  "value_warmup_iters": 1,
+  "save_every": 1,
+  "eval_every": 1,
+  "eval_deals": 2,
+  "eval_opponents": ["rule", "imitation"],
+  "rollback_after": 2,
+  "check_legal": true
+}

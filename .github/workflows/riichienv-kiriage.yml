@@ -1,0 +1,47 @@
+# 切り上げ満貫の riichienv を、手順どおりに Linux と Windows で作れるかを確かめる（トークンは使いません）。
+# patches/ やビルド用スクリプトを変えたプルリクエストと、Actions の画面からの手動実行で動きます。
+name: riichienv-kiriage
+
+on:
+  pull_request:
+    paths:
+      - "patches/**"
+      - "tools/build_riichienv_kiriage.py"
+      - "training/holojan.py"
+      - "tests/test_holojan.py"
+      - ".github/workflows/riichienv-kiriage.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 公式版の riichienv でホロじゃん設定を確かめる（切り上げ満貫なし）
+        run: |
+          python -m pip install --upgrade pip
+          pip install "riichienv==0.4.12"
+          python tests/test_holojan.py
+
+      - name: 切り上げ満貫の版を作って入れる
+        run: python tools/build_riichienv_kiriage.py
+
+      - name: 切り上げ満貫になったかを確かめる
+        run: |
+          python tools/build_riichienv_kiriage.py --check
+          python tests/test_holojan.py --require-kiriage

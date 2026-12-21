@@ -1,4 +1,4 @@
-"""shijun-bot: pxr-mahjong の判断で RiichiLab を打つボット。
+"""shijun-oshijong-ai（RiichiLab のボット。旧名 shijun-bot）: pxr-mahjong の判断で RiichiLab を打つ。
 
 使い方:
   python3 bot.py                      検証対局を1回打つ
@@ -325,7 +325,7 @@ def load_agent(args):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="shijun-bot（pxr-mahjong で打つ RiichiLab 用ボット）")
+    parser = argparse.ArgumentParser(description="shijun-oshijong-ai（pxr-mahjong で打つ RiichiLab 用ボット）")
     parser.add_argument("--ranked", action="store_true",
                         help="ランク戦に出る（指定しなければ検証対局）")
     parser.add_argument("--games", type=int, default=1,

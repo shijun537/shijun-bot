@@ -1,0 +1,43 @@
+# 同じ牌山で席を回す打ち比べ（training/duplicate.py）のテスト。CPU だけ・トークン不要・pxr 不要。
+# 他のプルリクエストが test.yml を書き換えているので、ぶつからないよう別のワークフローにしています。
+name: duplicate
+
+on:
+  pull_request:
+    paths:
+      - "training/duplicate.py"
+      - "training/evaluate.py"
+      - "training/baselines.py"
+      - "tests/test_duplicate.py"
+      - ".github/workflows/duplicate.yml"
+  push:
+    branches: [main]
+    paths:
+      - "training/duplicate.py"
+      - "training/evaluate.py"
+      - "training/baselines.py"
+      - "tests/test_duplicate.py"
+      - ".github/workflows/duplicate.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: インストール（riichienv と numpy だけ）
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-train.txt
+
+      - name: 席を回す打ち比べと運の補正のテスト
+        run: python tests/test_duplicate.py

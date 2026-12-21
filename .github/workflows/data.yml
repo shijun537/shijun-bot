@@ -1,12 +1,12 @@
 # 成績の集計と、学習用の牌譜の取得（トークンは使いません。RiichiLab の公開データだけを読みます）。
-# - 毎日 10:30（日本時間）に、shijun-bot の成績と、前日ぶんの牌譜を学習用の形にしたものを作ります。
-# - Actions の画面から手動でも動かせます。train_steps を 1 以上にすると、CPU で小さく学習して pxr と打ち比べます。
-# - 牌譜は Git には入れず、実行結果の Artifacts に7日間だけ残します（CC BY 4.0、出典は ATTRIBUTION.md）。
+# - 毎日の実行は手元の PC に移しました（tools/daily_local.py と tools/windows/register_daily_task.ps1。docs/LOCAL_DAILY.md）。
+#   GitHub の保存容量と実行時間を使わないためです。ここは Actions の画面から手動で動かすときだけ動きます。
+# - 手動のとき: ランク戦のボット（ボットID 918）の成績と、牌譜を学習用の形にしたものを作ります。train_steps を 1 以上にすると、CPU で小さく学習して pxr と打ち比べます。
+# - 牌譜は Git には入れず、実行結果の Artifacts に1日だけ残します（非公開リポジトリの保存容量 500MB に収めるため）。
+#   CC BY 4.0、出典は ATTRIBUTION.md。
 name: data
 
 on:
-  schedule:
-    - cron: "30 1 * * *"   # UTC 1:30 = 日本時間 10:30（RiichiLab が前日ぶんをまとめるのは UTC 0:30 ごろ）
   workflow_dispatch:
     inputs:
       days:
@@ -18,9 +18,21 @@ on:
         required: true
         default: "0"
       eval_games:
-        description: "学習したモデルと pxr の対局数"
+        description: "学習したモデルと pxr の対局数（compare_aux のときは、比べる対局の数）"
         required: true
         default: "8"
+      compare_aux:
+        description: "順位と収支の予測を足す前と後を、同じ条件で学習して打ち比べる（train_steps も指定）"
+        type: boolean
+        default: false
+      reference_run:
+        description: "compare_aux のとき、相手にする旧版のモデル（data の実行ID。空なら使わない）"
+        required: false
+        default: ""
+      compare_variants:
+        description: "compare_aux で比べる版を , で2つか3つ（base: 予測なし、aux: 収支を回帰で、aux-hlgauss: 収支を HL-Gauss で）。隣どうしを比べる"
+        required: false
+        default: "base,aux"
 
 permissions:
   contents: read
@@ -41,7 +53,7 @@ jobs:
         run: |
           set -o pipefail
           python tools/bot_history.py --bot-id "$BOT_ID" --logs 50 --versions docs/model_versions.csv --out out/history | tee stats.txt
-          { echo '## shijun-bot の成績'; echo '```'; cat stats.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          { echo '## ランク戦のボットの成績'; echo '```'; cat stats.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
           name: bot-stats-${{ github.run_id }}
@@ -52,6 +64,7 @@ jobs:
           retention-days: 30
 
   dataset:
+    if: ${{ !inputs.compare_aux }}   # compare_aux のときは compare-aux ジョブが自分で牌譜を取る
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
@@ -77,11 +90,11 @@ jobs:
         with:
           name: games4p-${{ github.run_id }}
           path: data/riichilab/games4p
-          retention-days: 7
+          retention-days: 1   # 1日ぶん約90MB。容量に収めるため短くする
           compression-level: 0   # 中身はすでに gzip なので、もう一度は圧縮しない
 
   train-smoke:
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.train_steps != '0' }}
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.train_steps != '0' && !inputs.compare_aux }}
     needs: dataset
     runs-on: ubuntu-24.04
     timeout-minutes: 300
@@ -129,4 +142,113 @@ jobs:
             runs/cpu
             train.txt
             eval.txt
+          retention-days: 14
+
+  # 順位と収支の予測（--aux）を足す前（base）と後（aux）を、同じ牌譜・歩数・シードで学習し、
+  # どちらもルールの相手・旧版のモデル（reference_run）・お互いと、同じ配牌で打たせる。
+  # Actions の保存容量を使わないように、牌譜の取得から比較まで1つのジョブで行い、結果は Summary に出す。
+  compare-aux:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.compare_aux }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    permissions:
+      contents: read
+      actions: read   # 旧版のモデル（別の実行の Artifacts）を読むため
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 入力の確かめ
+        env:
+          DAYS: ${{ inputs.days }}
+          STEPS: ${{ inputs.train_steps }}
+          GAMES: ${{ inputs.eval_games }}
+          REF: ${{ inputs.reference_run }}
+          VARIANTS: ${{ inputs.compare_variants || 'base,aux' }}
+        run: |
+          case "$DAYS" in (''|*[!0-9]*) echo "::error::日数は数字で指定してください"; exit 1;; esac
+          case "$STEPS" in (''|*[!0-9]*) echo "::error::歩数は数字で指定してください"; exit 1;; esac
+          case "$GAMES" in (''|*[!0-9]*) echo "::error::対局数は数字で指定してください"; exit 1;; esac
+          case "$REF" in (*[!0-9]*) echo "::error::reference_run は実行IDの数字か空にしてください"; exit 1;; esac
+          list=$(echo "$VARIANTS" | tr ',' ' ')
+          n=0
+          for v in $list; do
+            case "$v" in (base|aux|aux-hlgauss) ;; (*) echo "::error::compare_variants は base / aux / aux-hlgauss から2つか3つを , で"; exit 1;; esac
+            n=$((n + 1))
+          done
+          if [ "$n" -lt 2 ] || [ "$n" -gt 3 ] || [ "$(printf '%s\n' $list | sort -u | wc -l)" -ne "$n" ]; then
+            echo "::error::違う版を2つか3つ指定してください"; exit 1
+          fi
+          echo "VARIANTS_LIST=$list" >> "$GITHUB_ENV"
+      - name: インストール（CPU 用 PyTorch と riichienv）
+        run: |
+          python -m pip install --upgrade pip
+          pip install "torch>=2.15,<2.16" --index-url https://download.pytorch.org/whl/cpu
+          pip install -r requirements-train.txt
+      - name: 牌譜の取得と変換
+        env:
+          DAYS: ${{ inputs.days }}
+        run: |
+          set -o pipefail
+          python tools/download_archives.py --days "$DAYS"
+          python tools/build_dataset.py | tail -5
+          rm -rf data/riichilab/archives
+          echo "4人打ちの局ファイル: $(find data/riichilab/games4p -name '*.json.gz' | wc -l)"
+      - uses: actions/download-artifact@v4
+        if: ${{ inputs.reference_run != '' }}
+        with:
+          name: cpu-run-${{ inputs.reference_run }}
+          path: ref
+          run-id: ${{ inputs.reference_run }}
+          github-token: ${{ github.token }}
+      - name: 同じ条件で順番に学習（${{ env.VARIANTS_LIST }}）
+        env:
+          STEPS: ${{ inputs.train_steps }}
+        run: |
+          set -o pipefail
+          for v in $VARIANTS_LIST; do
+            echo "::group::$v を学習"
+            python -u -m training.train --data data/riichilab/games4p --preset small --steps "$STEPS" --batch 256 \
+              --eval-every 1000 --eval-batches 100 --workers 3 --seed 0 --out "cmp/runs/$v" \
+              $(python tools/compare_report.py --flags "$v") 2>&1 | tee "cmp-train-$v.txt"
+            echo "::endgroup::"
+          done
+      - name: 同じ配牌で打ち比べ（並べて）
+        env:
+          GAMES: ${{ inputs.eval_games }}
+          REF: ${{ inputs.reference_run }}
+        run: |
+          set -o pipefail
+          ev() { OMP_NUM_THREADS=1 python -m training.evaluate --candidate "$1" --opponent "$2" --games "$GAMES" --out "$3" > "$3.log" 2>&1; }
+          set -- $VARIANTS_LIST
+          for v in "$@"; do
+            ev "cmp/runs/$v/best.pt" rule "cmp/runs/$v/eval-rule.json" &
+            if [ -n "$REF" ]; then ev "cmp/runs/$v/best.pt" ref/runs/cpu/best.pt "cmp/runs/$v/eval-ref.json" & fi
+          done
+          prev=""
+          for v in "$@"; do
+            if [ -n "$prev" ]; then
+              ev "cmp/runs/$v/best.pt" "cmp/runs/$prev/best.pt" "cmp/$v-vs-$prev.json" &
+              ev "cmp/runs/$prev/best.pt" "cmp/runs/$v/best.pt" "cmp/$prev-vs-$v.json" &
+            fi
+            prev="$v"
+          done
+          wait
+          for f in cmp/runs/*/eval-*.json cmp/*-vs-*.json; do test -s "$f" || { echo "::error::$f がありません"; tail -5 "$f.log"; exit 1; }; done
+      - name: まとめ
+        run: |
+          set -- $VARIANTS_LIST
+          prev=""
+          for v in "$@"; do
+            if [ -n "$prev" ]; then python tools/compare_report.py cmp "$prev" "$v" | tee -a "$GITHUB_STEP_SUMMARY"; fi
+            prev="$v"
+          done
+      - uses: actions/upload-artifact@v4
+        continue-on-error: true   # 保存容量が足りないときも、結果は Summary に残る
+        with:
+          name: compare-aux-${{ github.run_id }}
+          path: |
+            cmp
+            cmp-train-*.txt
           retention-days: 14
