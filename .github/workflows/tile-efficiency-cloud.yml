@@ -37,11 +37,11 @@ permissions:
 env:
   # 7日分の調査（PC）と同じ条件。push で動かすときはここを変える
   DATES: ${{ inputs.dates || '2026-12-13 2026-12-14 2026-12-15 2026-12-16 2026-12-17 2026-12-18 2026-12-19' }}
-  GAMES: ${{ inputs.games || '2000' }}
+  GAMES: ${{ inputs.games || '1916' }}
   SEED: ${{ inputs.seed || '20261221' }}
-  ARGS: ${{ inputs.args || '--minutes 0 --rank-from-rest --min-games 300 --light' }}
-  POST: ${{ inputs.post || 'report rules' }}
-  SHARDS: ${{ inputs.shards || '4' }}
+  ARGS: ${{ inputs.args || '--minutes 0 --rank-from-rest --min-games 300 --no-depth2 --win-extra 1' }}
+  POST: ${{ inputs.post || 'report win_rules meta rules' }}
+  SHARDS: ${{ inputs.shards || '16' }}
 
 jobs:
   prep:
