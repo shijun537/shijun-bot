@@ -18,6 +18,8 @@
   best.pt / best.json         外の相手との評価がいちばん良い版（最初は牌譜モデルそのもの）
   last.pt / state.json        続きから学ぶための最新の状態
   log.jsonl                   1回ごとの記録（学習・偏り・評価）
+  run-record.json             始めるたび（--resume も）に、命令・コードの版・出発点と相手の重みの SHA-256・
+                              出発点が学んだ牌譜の日付を1件ずつ足す（training/provenance.py）
 """
 
 import argparse
@@ -196,6 +198,9 @@ def main(argv=None):
 
     out = args.out
     (out / "checkpoints").mkdir(parents=True, exist_ok=True)
+    # 出発点と相手の重み（とその重みが学んだ牌譜の日付）・命令・コードの版を残す（学習の中身は変えない）
+    from training.provenance import write_run_record
+    write_run_record(out, "selfplay", vars(args), init=args.init, models=cfg["opponent_pool"], config=cfg)
     state_path = out / "state.json"
     state = {}
     if args.resume:

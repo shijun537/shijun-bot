@@ -120,6 +120,14 @@ def main():
         assert sum(r["type"] == "baseline" for r in recs) == 1
         print("続きから: OK")
 
+        # 始めるたびに run-record.json に1件足す（出発点の重みの SHA-256・命令・コードの版）
+        import hashlib
+        runs = json.loads((out / "run-record.json").read_text(encoding="utf-8"))["runs"]
+        assert [r["kind"] for r in runs] == ["selfplay", "selfplay"] and [r["args"]["resume"] for r in runs] == [False, True]
+        assert all(r["init"]["sha256"] == hashlib.sha256(init.read_bytes()).hexdigest() for r in runs)
+        assert runs[0]["init"]["record"] is None and runs[0]["config"]["iterations"] == 3
+        print("自己対戦の記録（run-record.json）: OK")
+
         # ホロじゃんの設定: 順位点の報酬と、学習しない別のモデル（pool）を卓に混ぜる
         hj = d / "hj"
         sp_train.main(["--config", str(ROOT / "selfplay/configs/holojan_tiny_cpu.json"), "--init", str(init),
