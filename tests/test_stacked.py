@@ -207,6 +207,11 @@ def test_cuda_graphs():
         compare(gr(x, m, ver)[0], models[0](x, m), m, 1e-2)   # 畳み込み（TF32）と bmm の違いの分
     assert gr.failed is None and sorted(gr.graphs) == [1, 7, 8], (gr.failed, sorted(gr.graphs))
     # 走り出しに大きい順に全部を記録しても、出力は同じ。記録の置き場はいちばん大きい記録の分を大きく超えない
+    # 本番と同じ大きさ（gpu）のモデルで、塊の大きさが置き場の目盛りに埋もれないようにする
+    big = make_models("gpu", 2, device=dev)
+    st = StackedPolicy(big[0], 3, dev)
+    for i, mdl in enumerate(big):
+        st.set_slot(i + 1, mdl)
     pw = GraphRunner(lambda x, m, v: (st.forward(x, m, v),), max_n=8, label="相手（先に記録）")
     torch.cuda.synchronize()
     before = torch.cuda.memory_reserved()
@@ -218,10 +223,11 @@ def test_cuda_graphs():
     with torch.no_grad():
         for k in (8, 3, 1, 6):
             x, m = random_batch(k, dev, seed=20 + k)
-            ver = torch.tensor([1 + (j % 3) for j in range(k)], device=dev)
+            ver = torch.tensor([1 + (j % 2) for j in range(k)], device=dev)
             compare(pw(x, m, ver)[0], st.forward(x, m, ver), m, 1e-4)
     one = st.size * 4 * 8   # 8判断ぶんの重みの写し
-    assert grown < 4 * one, f"記録の置き場が大きすぎます（{grown / 2**20:.0f} MiB、8判断の写しは {one / 2**20:.0f} MiB）"
+    # 大きい順なら「8判断の記録1つ＋準備の計算の取り置き」でおよそ2つ分。初めて出た順（小さい順）なら 1〜8 の合計で4.5つ分
+    assert grown < 3.5 * one, f"記録の置き場が大きすぎます（{grown / 2**20:.0f} MiB、8判断の写しは {one / 2**20:.0f} MiB）"
     print(f"CUDA グラフの再生が、そのままの計算と同じ（自分の形・まとめた相手・重みの書き換え・先に記録、"
           f"先に記録した置き場 {grown / 2**20:.0f} MiB）: OK")
 
