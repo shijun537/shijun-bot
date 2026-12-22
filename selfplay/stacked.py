@@ -132,7 +132,11 @@ class SnapshotSlots:
         return slot
 
     def slot(self, path):
-        return self.slot_of_path[str(path)]
+        """path の置き場の番号。積んでいなければ（同じパスが窓に2度並んだときなど）、ここで積む。"""
+        path = str(path)
+        if path not in self.slot_of_path:
+            return self.add(path)
+        return self.slot_of_path[path]
 
 
 class StackedOpponentPlayer:

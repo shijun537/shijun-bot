@@ -129,12 +129,7 @@ def test_snapshot_slots():
         slots = SnapshotSlots(st, adapter, "cpu", first_slot=1, window=3)
         for p in paths:
             slots.add(p)
-        for p in paths[:2]:
-            try:
-                slots.slot(p)
-                raise AssertionError("古い版が置き場に残っています")
-            except KeyError:
-                pass
+        assert all(p not in slots.slot_of_path for p in paths[:2]), "古い版が置き場に残っています"
         assert sorted(slots.slot(p) for p in paths[2:]) == [1, 2, 3]
         assert slots.add(paths[-1]) == slots.slot(paths[-1])   # 同じ版をもう一度足しても置き場は変わらない
         x, m = random_batch(5, seed=9)
