@@ -106,7 +106,8 @@ DEFAULTS = {
 }
 
 GRAPH_MAX_SELF = 64        # 学習する自分を CUDA グラフで再生する判断の数の上限（これより多ければそのまま計算）
-GRAPH_MAX_OPPONENTS = 24   # まとめた相手の上限（判断ごとに重みを写すので、記録の置き場が判断の数に比例して大きくなる）
+GRAPH_MAX_OPPONENTS = 16   # まとめた相手の上限（判断ごとに重みを写すので、記録の置き場が判断の数に比例して大きくなる。
+                           # 16 で約0.4GB。1周の判断はふつう約7個）
 
 
 def load_config(path, sets):
@@ -271,6 +272,22 @@ def main(argv=None):
             if stacked_opp is not None:
                 stacked_opp.runner = GraphRunner(lambda x, m, v: (stacked_opp.stacked.forward(x, m, v),),
                                                  GRAPH_MAX_OPPONENTS, "まとめた相手")
+            # 走り出しに、判断の数の大きい順に全部を記録して、記録の置き場が育たないようにする
+            from training.model import ACTIONS, IN_CHANNELS, TILES
+            t_pw = time.time()
+
+            def dummy(n, with_ver=False):
+                x = torch.zeros(n, IN_CHANNELS, TILES, device=dev)
+                m = torch.ones(n, ACTIONS, dtype=torch.bool, device=dev)
+                return (x, m, torch.zeros(n, dtype=torch.long, device=dev)) if with_ver else (x, m)
+            with torch.no_grad():
+                learner.policy.eval()
+                learner.value.eval()
+                learner.runner.prewarm(lambda n: dummy(n))
+                if stacked_opp is not None and stacked_opp.runner is not None:
+                    stacked_opp.runner.prewarm(lambda n: dummy(n, True))
+            torch.cuda.empty_cache()
+            print(f"CUDA グラフを記録しました（{time.time() - t_pw:.0f} 秒）")
         else:
             print("注意: cuda_graphs は GPU のときだけ使います（今回は使いません）")
     guard = guard_mod.Guard(cfg["eval_z"], cfg["rollback_after"], state.get("guard"))
@@ -351,6 +368,8 @@ def main(argv=None):
                   check_legal=cfg["check_legal"])
         t_play = time.time() - t0
         batch = learner.build_batch(cfg["gae_lambda"])
+        if (stacked_opp is not None or learner.runner is not None) and dev.startswith("cuda"):
+            torch.cuda.empty_cache()   # 対局や評価で取っておかれた塊を返してから、いちばんメモリを使う更新に入る
         train_policy = it > cfg["value_warmup_iters"]
         upd = ppo_update(policy, value, imitation, opt, batch, cfg, kl_coef, dev, train_policy) if batch else {}
         drift = drift_report(policy, imitation, batch, learner.kind_of_index, dev) if batch else {}
@@ -374,6 +393,11 @@ def main(argv=None):
         if stacked_opp is not None:   # 既定（使わない）のときの記録は今と同じ
             rec["stacked_decisions"] = stacked_opp.decisions
             rec["stacked_snapshot_decisions"] = sum(v for k, v in stacked_opp.decisions_by_slot.items() if k > 0)
+        if (stacked_opp is not None or learner.runner is not None) and dev.startswith("cuda"):
+            mib = 2 ** 20
+            rec["gpu_mem_mib"] = {"reserved": round(torch.cuda.memory_reserved() / mib),
+                                  "max_reserved": round(torch.cuda.max_memory_reserved() / mib),
+                                  "allocated": round(torch.cuda.memory_allocated() / mib)}
         if cfg["cuda_graphs"] and learner.runner is not None:
             rec["graphs"] = {"self": len(learner.runner.graphs), "self_failed": learner.runner.failed}
             if stacked_opp is not None and stacked_opp.runner is not None:
@@ -417,6 +441,8 @@ def main(argv=None):
                     print(f"  注意: 悪い評価が続いたので {best['path']} に戻し、引き寄せを {kl_coef:.3g} に強めました")
                 res["seconds"] = round(time.time() - t1, 1)
                 write({"type": "eval", **res})
+                if (stacked_opp is not None or learner.runner is not None) and dev.startswith("cuda"):
+                    torch.cuda.empty_cache()   # 評価で取っておかれた塊を返す
         save_state(it)
 
     print(f"終わりました。いちばん良い版: {guard.best['path']}（平均順位 {guard.best['combined']['mean_rank']:.2f}）")

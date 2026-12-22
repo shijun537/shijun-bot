@@ -3,7 +3,7 @@
   python tests/test_stacked.py
 
 CPU で確かめること:
-  1. まとめた計算（bmm）の出力が、版ごとの PolicyNet の出力と同じ（判断 1・7・70。70 は64ずつに分ける所を通る）。
+  1. まとめた計算（bmm）の出力が、版ごとの PolicyNet の出力と同じ（判断 1・7・70。70 は16ずつに分ける所を通る）。
   2. まとめた相手のプレイヤーが、卓と席ごとに覚えた版で、版ごとの ModelPlayer と同じ手を選ぶ（最善手で比べる）。
      1回ごとに覚えた版が消える。
   3. 過去の自分の置き場は、古い版から順に上書きされ、置き場の重みは保存した版と同じ。
@@ -206,7 +206,24 @@ def test_cuda_graphs():
         ver = torch.full((7,), 2, dtype=torch.long, device=dev)
         compare(gr(x, m, ver)[0], models[0](x, m), m, 1e-2)   # 畳み込み（TF32）と bmm の違いの分
     assert gr.failed is None and sorted(gr.graphs) == [1, 7, 8], (gr.failed, sorted(gr.graphs))
-    print("CUDA グラフの再生が、そのままの計算と同じ（自分の形・まとめた相手・重みの書き換え）: OK")
+    # 走り出しに大きい順に全部を記録しても、出力は同じ。記録の置き場はいちばん大きい記録の分を大きく超えない
+    pw = GraphRunner(lambda x, m, v: (st.forward(x, m, v),), max_n=8, label="相手（先に記録）")
+    torch.cuda.synchronize()
+    before = torch.cuda.memory_reserved()
+    pw.prewarm(lambda n: (torch.zeros(n, IN_CHANNELS, TILES, device=dev),
+                          torch.ones(n, ACTIONS, dtype=torch.bool, device=dev),
+                          torch.zeros(n, dtype=torch.long, device=dev)))
+    grown = torch.cuda.memory_reserved() - before
+    assert pw.failed is None and sorted(pw.graphs) == list(range(1, 9)), (pw.failed, sorted(pw.graphs))
+    with torch.no_grad():
+        for k in (8, 3, 1, 6):
+            x, m = random_batch(k, dev, seed=20 + k)
+            ver = torch.tensor([1 + (j % 3) for j in range(k)], device=dev)
+            compare(pw(x, m, ver)[0], st.forward(x, m, ver), m, 1e-4)
+    one = st.size * 4 * 8   # 8判断ぶんの重みの写し
+    assert grown < 4 * one, f"記録の置き場が大きすぎます（{grown / 2**20:.0f} MiB、8判断の写しは {one / 2**20:.0f} MiB）"
+    print(f"CUDA グラフの再生が、そのままの計算と同じ（自分の形・まとめた相手・重みの書き換え・先に記録、"
+          f"先に記録した置き場 {grown / 2**20:.0f} MiB）: OK")
 
 
 def main():

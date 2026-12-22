@@ -22,7 +22,8 @@ import torch.nn.functional as F
 
 from selfplay.players import batch_features, pick
 
-MAX_CHUNK = 64   # まとめた相手の計算を、この判断の数ずつに分ける（重みの取り出しが 1判断 約25MB のため）
+MAX_CHUNK = 16   # まとめた相手の計算を、この判断の数ずつに分ける（重みの取り出しが 1判断 約25MB のため。
+                 # 16 なら一時の塊は約0.4GB。1周の判断はふつう約7個で、16 を超えるのはまれ）
 
 
 class StackedPolicy:
@@ -196,6 +197,9 @@ class GraphRunner:
     - 判断の数が max_n より多いときと、記録に失敗したあとは、そのまま fn を呼ぶ。
     - 記録どうしで GPU のメモリの置き場（pool）を共有する。再生の出力はすぐに写して返すので、
       ほかの記録の再生で上書きされても困らない。
+    - prewarm() で、走り出しに判断の数の大きい順に全部を記録しておく。先に最大の塊を取れば、あとの記録は
+      その中で済み、置き場はいちばん大きい記録1つ分で止まる（初めて出た順に記録すると、より大きい判断の数が
+      出るたびに新しい塊が足され、置き場が育って返らない）。
     - 入力は記録のときの決まった置き場に copy_ で書き込む。fn が読む重みも決まった場所にあること（その場で書き換えるのはよい）。
     """
 
@@ -227,6 +231,20 @@ class GraphRunner:
         graph.replay()
         self.replays += 1
         return tuple(o.clone() for o in static_out)
+
+    def prewarm(self, make_inputs, sizes=None):
+        """判断の数 sizes（既定は 1〜max_n）を、大きい順に記録する。make_inputs(n) は記録に使う入力（中身は何でもよい）。"""
+        sizes = sorted(set(sizes or range(1, self.max_n + 1)), reverse=True)
+        for n in sizes:
+            if self.failed is not None:
+                return
+            if n in self.graphs or n > self.max_n:
+                continue
+            try:
+                self.graphs[n] = self._capture(make_inputs(n))
+            except Exception as e:   # noqa: BLE001
+                self.failed = f"{type(e).__name__}: {e}"
+                print(f"注意: CUDA グラフの記録に失敗したので、{self.label}は毎回そのまま計算します（{self.failed}）")
 
     def _capture(self, inputs):
         if self.pool is None:
