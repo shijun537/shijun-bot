@@ -53,6 +53,7 @@ class LearnerPlayer:
         self.final_reward = final_reward    # (順位 1〜4, 最終持ち点) → 報酬。None なら rank_reward
         self.name = "self"
         self.kind_of_index = {}      # 行動番号 → 種類（見たことのある合法手から作る）
+        self.runner = None           # CUDA グラフ（selfplay/stacked.py の GraphRunner）。None ならそのまま計算する
         self.reset()
 
     def reset(self):
@@ -83,20 +84,27 @@ class LearnerPlayer:
         xt, mt = torch.from_numpy(x).float().to(self.device), torch.from_numpy(m).to(self.device)
         self.policy.eval()
         self.value.eval()
-        logits = self.policy(xt, mt).float()
+        if self.runner is not None:
+            logits, v = self.runner(xt, mt)
+        else:
+            logits, v = self.policy(xt, mt).float(), None
         dist = torch.distributions.Categorical(logits=logits)
         a = dist.sample()
-        logp, v = dist.log_prob(a), self.value(xt).float()
+        logp = dist.log_prob(a)
+        if v is None:
+            v = self.value(xt).float()
+        # GPU から値を判断ごとに受け取ると、そのたびに GPU を待つので、まとめて1回で受け取る（値は同じ）
+        a_list, logp_list, v_list = a.tolist(), logp.tolist(), v.tolist()
         for j, i in enumerate(todo):
             gid, seat, o = items[i]
-            idx = int(a[j])
+            idx = int(a_list[j])
             out[i] = pick(o, idx, self)
             n = len(self.rec["action"])
             self.rec["x"].append(x[j].astype(np.float16))
             self.rec["mask"].append(m[j])
             self.rec["action"].append(idx)
-            self.rec["logp"].append(float(logp[j]))
-            self.rec["value"].append(float(v[j]))
+            self.rec["logp"].append(float(logp_list[j]))
+            self.rec["value"].append(float(v_list[j]))
             self.traj[(gid, seat)].append(n)
         return out
 

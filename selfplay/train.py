@@ -96,7 +96,17 @@ DEFAULTS = {
     # GPU は true にすると、決まった計算の仕方だけを使う（少し遅くなる）。それでも GPU の結果がビット単位で
     # 同じになるかは PC で確かめるまで分からないので、GPU の実行どうしは統計で比べる（holojan/loops.md）。
     "deterministic": False,
+    # 速くする仕組み（selfplay/stacked.py。どちらも既定では使わない）
+    # batched_opponents: 牌譜モデルの相手と過去の自分を、版が違っても1回の計算にまとめる。相手（版の選び方）と
+    #   その手の確率は同じで、確率で手を選ぶときの乱数の引き方と、小数の丸めがわずかに変わる
+    # cuda_graphs: GPU のとき、学習する自分とまとめた相手の前向きを、判断の数ごとに CUDA グラフに記録して再生する
+    #   （出力は同じ。CPU では使わない）
+    "batched_opponents": False,
+    "cuda_graphs": False,
 }
+
+GRAPH_MAX_SELF = 64        # 学習する自分を CUDA グラフで再生する判断の数の上限（これより多ければそのまま計算）
+GRAPH_MAX_OPPONENTS = 24   # まとめた相手の上限（判断ごとに重みを写すので、記録の置き場が判断の数に比例して大きくなる）
 
 
 def load_config(path, sets):
@@ -134,11 +144,15 @@ class SnapshotPool:
     def add(self, path):
         self.paths.append(str(path))
 
-    def pick(self, rng, exclude=()):
+    def pick_path(self, rng, exclude=()):
+        """選ぶ版のパスだけを返す（乱数の引き方は pick と同じ）。"""
         cands = [p for p in self.paths[-self.window:] if p not in exclude]
-        if not cands:
+        return rng.choice(cands) if cands else None
+
+    def pick(self, rng, exclude=()):
+        p = self.pick_path(rng, exclude)
+        if p is None:
             return None
-        p = rng.choice(cands)
         if p not in self.cache:
             if len(self.cache) >= self.keep:
                 self.cache.pop(next(iter(self.cache)))
@@ -236,6 +250,29 @@ def main(argv=None):
                         keep=max(len(cfg["opponent_pool"]), 1), label="pool")
     for p in cfg["opponent_pool"]:
         pool.add(p)
+    stacked_opp, slots = None, None
+    if cfg["batched_opponents"]:
+        from selfplay.stacked import SnapshotSlots, StackedOpponentPlayer, StackedPolicy
+        if StackedPolicy.supports(imitation):
+            # 置き場 0 は牌譜モデル、1 から snapshot_window 個は過去の自分
+            stacked = StackedPolicy(imitation, 1 + cfg["snapshot_window"], dev)
+            stacked.set_slot(0, imitation)
+            slots = SnapshotSlots(stacked, adapter, dev, 1, cfg["snapshot_window"])
+            for p in snapshots.paths[-cfg["snapshot_window"]:]:
+                slots.add(p)
+            stacked_opp = StackedOpponentPlayer("opponents", stacked, adapter, dev, cfg["opponent_greedy"])
+        else:
+            print("注意: このモデルの形ではまとめた計算を使えないので、batched_opponents は使いません")
+    if cfg["cuda_graphs"]:
+        if dev.startswith("cuda"):
+            from selfplay.stacked import GraphRunner
+            learner.runner = GraphRunner(lambda x, m: (policy(x, m).float(), value(x).float()), GRAPH_MAX_SELF,
+                                         "学習する自分")
+            if stacked_opp is not None:
+                stacked_opp.runner = GraphRunner(lambda x, m, v: (stacked_opp.stacked.forward(x, m, v),),
+                                                 GRAPH_MAX_OPPONENTS, "まとめた相手")
+        else:
+            print("注意: cuda_graphs は GPU のときだけ使います（今回は使いません）")
     guard = guard_mod.Guard(cfg["eval_z"], cfg["rollback_after"], state.get("guard"))
     fixed = {spec: make_fixed_player(spec, adapter, dev, imit_greedy) for spec in cfg["eval_opponents"]}
 
@@ -279,13 +316,29 @@ def main(argv=None):
     for it in range(start_iter + 1, cfg["iterations"] + 1):
         t0 = time.time()
         learner.reset()
+        if stacked_opp is not None:
+            stacked_opp.reset()
         specs, self_seats = [], []
         for g in range(cfg["games_per_iter"]):
             kinds = seat_kinds(rng, cfg["opponent_mix"])
-            snap = snapshots.pick(rng, exclude=set(guard.flagged)) if "snapshot" in kinds else None
-            table = {"self": learner, "imitation": imit_sampler, "rule": rule_p, "tsumogiri": tsumo_p,
-                     "snapshot": snap or imit_sampler}
-            seats = [(pool.pick(rng) or imit_sampler) if k == "pool" else table[k] for k in kinds]
+            if stacked_opp is not None:
+                # 版の選び方（乱数の引き方）は下の今の道と同じ。選べる版が無ければ牌譜モデル（置き場 0）
+                snap_path = snapshots.pick_path(rng, exclude=set(guard.flagged)) if "snapshot" in kinds else None
+                snap_slot = 0 if snap_path is None else slots.slot(snap_path)
+                seats = []
+                for s, k in enumerate(kinds):
+                    if k in ("imitation", "snapshot"):
+                        stacked_opp.assign(g, s, 0 if k == "imitation" else snap_slot)
+                        seats.append(stacked_opp)
+                    elif k == "pool":
+                        seats.append(pool.pick(rng) or imit_sampler)
+                    else:
+                        seats.append({"self": learner, "rule": rule_p, "tsumogiri": tsumo_p}[k])
+            else:
+                snap = snapshots.pick(rng, exclude=set(guard.flagged)) if "snapshot" in kinds else None
+                table = {"self": learner, "imitation": imit_sampler, "rule": rule_p, "tsumogiri": tsumo_p,
+                         "snapshot": snap or imit_sampler}
+                seats = [(pool.pick(rng) or imit_sampler) if k == "pool" else table[k] for k in kinds]
             specs.append((rng.randrange(1, 2**31 - 1), seats))
             self_seats.append([s for s, k in enumerate(kinds) if k == "self"])
         train_ranks = []
@@ -311,11 +364,20 @@ def main(argv=None):
         if drift and drift["kl_imitation"] > cfg["kl_warn"]:
             warn.append(f"牌譜モデルから大きく離れています（KL {drift['kl_imitation']:.3f}）")
         fallbacks = learner.fallbacks + imit_sampler.fallbacks + imit_greedy.fallbacks
+        if stacked_opp is not None:
+            fallbacks += stacked_opp.fallbacks
         rec = {"type": "iteration", "iteration": it, "games": len(specs), "decisions": len(batch["action"]) if batch else 0,
                "train_policy": train_policy, "kl_coef": kl_coef, "self_mean_rank_in_pool":
                (sum(train_ranks) / len(train_ranks)) if train_ranks else None, "fallbacks": fallbacks,
                "seconds_play": round(t_play, 1), "seconds_total": round(time.time() - t0, 1),
                "games_per_hour": round(len(specs) / max(t_play, 1e-9) * 3600), **upd, **drift, "warnings": warn}
+        if stacked_opp is not None:   # 既定（使わない）のときの記録は今と同じ
+            rec["stacked_decisions"] = stacked_opp.decisions
+            rec["stacked_snapshot_decisions"] = sum(v for k, v in stacked_opp.decisions_by_slot.items() if k > 0)
+        if cfg["cuda_graphs"] and learner.runner is not None:
+            rec["graphs"] = {"self": len(learner.runner.graphs), "self_failed": learner.runner.failed}
+            if stacked_opp is not None and stacked_opp.runner is not None:
+                rec["graphs"].update(opponents=len(stacked_opp.runner.graphs), opponents_failed=stacked_opp.runner.failed)
         write(rec)
         print(f"[{it}/{cfg['iterations']}] {len(specs)} 半荘・判断 {rec['decisions']}、"
               f"{'手の選び方も学習' if train_policy else '価値のネットだけ学習'}、"
@@ -326,6 +388,8 @@ def main(argv=None):
             path = out / "checkpoints" / f"it_{it:05d}.pt"
             save_ckpt(adapter, path, policy, value, it, cfg)
             snapshots.add(path)
+            if slots is not None:
+                slots.add(path)
             saves += 1
             if saves % cfg["eval_every"] == 0 or it == cfg["iterations"]:
                 t1 = time.time()
