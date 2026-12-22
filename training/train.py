@@ -7,7 +7,8 @@
   python -m training.train --data data/riichilab/games4p --out runs/v1 --preset gpu --device cuda \
       --steps 200000 --batch 1024 --workers 8
 
-出力: runs/<名前>/last.pt（最新）、best.pt（確認用データの正解率がいちばん高いもの）、log.jsonl
+出力: runs/<名前>/last.pt（最新）、best.pt（確認用データの正解率がいちばん高いもの）、log.jsonl、
+      run-record.json（始めるたびに、命令・コードの版・読んだ牌譜の日付と局数を1件ずつ足す。training/provenance.py）
 --init に .pt を渡すと、その重みから続きを学びます（このリポジトリで作ったチェックポイントだけ）。
 
 --aux を付けると、打つ手に加えて「その席の最終順位」と「その局の収支」も一緒に予測させます
@@ -113,6 +114,12 @@ def main(argv=None):
     if not valid_files:
         valid_files = train_files[-1:]
     print(f"牌譜 {len(files)} 局（学習 {len(train_files)}・確認 {len(valid_files)}）、手本: {args.learn_from}")
+    # 何を読んで学んだかを残す（乱数も学習の中身も変えない）。CC BY 4.0 より前の牌譜があればここで止める
+    from training import provenance
+    data_rec = provenance.data_record(args.data, files, train_files, valid_files)
+    provenance.check_license(data_rec)
+    rec_path = provenance.write_run_record(args.out, "imitation", vars(args), data=data_rec, init=args.init)
+    print(f"{provenance.summary(data_rec)} → {rec_path}")
     valid_from = args.valid_learn_from or args.learn_from
     selector = None
     if "ucb" in (args.learn_from, valid_from):

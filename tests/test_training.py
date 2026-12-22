@@ -100,6 +100,37 @@ def main():
                     "--valid-ratio", "0.2"])
         print("続きからの学習: OK")
 
+        # 何を読んで学んだかの記録（run-record.json）
+        import hashlib
+        import shutil
+
+        def sha(p):
+            return hashlib.sha256(Path(p).read_bytes()).hexdigest()
+        first = json.loads((out / "run-record.json").read_text(encoding="utf-8"))["runs"]
+        assert len(first) == 1 and first[0]["kind"] == "imitation" and first[0]["init"] is None
+        assert "commit" in first[0]["git"] and first[0]["args"]["steps"] == 30
+        dd = first[0]["data"]
+        assert list(dd["dates"]) == ["2026-12-19"] and dd["games"] == 6, dd
+        day = dd["dates"]["2026-12-19"]
+        assert day["train"] >= 5 and day["valid"] >= 1 and day["games_json"] is None   # games.json はまだ無かった
+        r2 = json.loads((d / "run2" / "run-record.json").read_text(encoding="utf-8"))["runs"][0]
+        assert r2["data"]["dates"]["2026-12-19"]["games_json"]["sha256"] == sha(data / "games.json")
+        assert r2["init"]["sha256"] == sha(out / "last.pt") and r2["init"]["data_dates"] == ["2026-12-19"]
+        train.main(["--data", str(d / "games4p"), "--out", str(d / "run2"), "--init", str(out / "last.pt"),
+                    "--steps", "1", "--batch", "16", "--eval-every", "1", "--eval-batches", "1"])
+        assert len(json.loads((d / "run2" / "run-record.json").read_text(encoding="utf-8"))["runs"]) == 2
+        old = d / "old" / "2026-12-12"
+        old.mkdir(parents=True)
+        for f in sorted(data.glob("g*.json.gz"))[:2]:
+            shutil.copy(f, old / f.name)
+        try:
+            train.main(["--data", str(d / "old"), "--out", str(d / "run_old"), "--steps", "1"])
+            raise AssertionError("CC BY 4.0 より前の牌譜で学習を始めてしまった")
+        except SystemExit as e:
+            assert "2026-12-12" in str(e), e
+        assert not (d / "run_old").exists()
+        print("読んだ牌譜の記録（日付・局数・games.json・出発点の重み）と、12/13 より前の牌譜で止まる: OK")
+
         aux = d / "run_aux"
         train.main(["--data", str(d / "games4p"), "--out", str(aux), "--preset", "tiny", "--steps", "30",
                     "--batch", "32", "--eval-every", "15", "--eval-batches", "3", "--valid-ratio", "0.2",
