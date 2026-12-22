@@ -111,3 +111,19 @@ docs/TRAINING.md の「Windows で GPU を使って学習する」の 1〜4 で�
 
 `policy_module` に、`features(obs)`・`load(path, device)`・`save(path, model, step, extra)` を持つモジュールを指定すると、別の形のモデルでも自己対戦できます（初期値は `training.model`）。
 局面の見込みを出す価値のネットは別に持つので、手を選ぶモデルの中身には手を入れません。
+
+## 速くする設定（既定では使わない）
+
+設定の `batched_opponents` と `cuda_graphs` で、自己対戦の推論を速くできます（`selfplay/stacked.py`）。どちらも既定は `false` で、使わなければ今までと同じ結果になります。
+
+- `batched_opponents=true`: 牌譜モデルの相手と過去の自分を、版が違っても1回の計算にまとめます。今は版ごとに別々に GPU を呼ぶので、過去の自分が増えるほど遅くなります（本番の 560回目で、1回の対局の約7割がこの呼び出しでした）。相手（版の選び方）と、その手の確率は変わりません。変わるのは確率で手を選ぶときの乱数の引き方と、小数の丸めのわずかな違いだけです。`training.model.PolicyNet` の形のモデルだけで使えます。
+- `cuda_graphs=true`（GPU のときだけ）: 学習する自分と、まとめた相手の前向きの計算を、判断の数ごとに CUDA グラフに記録して再生します。出力は変わりません。記録に失敗したら、注意を出してそのまま計算します。CPU では使いません。
+  走り出しに、判断の数の大きい順に全部を記録します（学習する自分は1〜64、まとめた相手は1〜16）。こうすると記録のメモリの置き場がいちばん大きい記録1つ分で止まり、長く回しても育ちません。評価のあとと更新の前には、取っておいたメモリを返します。どちらかの設定を使うときは、1回の記録に GPU のメモリ（`gpu_mem_mib`）が入ります。
+
+```
+python -m selfplay.train --config selfplay/configs/holojan_rtx4060.json --init runs/hj-imit/best.pt --out runs/hj-sp2 `
+    --set batched_opponents=true --set cuda_graphs=true
+```
+
+試験は `python tests/test_stacked.py`（GPU があれば CUDA グラフの試験も回ります）。
+回している実行の途中で切り替えると、同じ実行の中で乱数の引き方が変わるので、比べに使う実行では切り替えないでください。

@@ -43,6 +43,9 @@ jobs:
       - name: 自己対戦の仕組みのテスト（小さなモデルで、学習・評価・巻き戻しまで）
         run: python tests/test_selfplay.py
 
+      - name: 相手をまとめて計算する仕組みのテスト（版ごとのモデルと同じ出力・同じ手・同じ種なら同じ）
+        run: python tests/test_stacked.py
+
       - name: 立て直しのテスト
         run: python tests/test_recovery.py
 
@@ -85,6 +88,11 @@ jobs:
         env:
           PYTHONUTF8: "1"
         run: python tests/test_selfplay.py
+
+      - name: 相手をまとめて計算する仕組みのテスト
+        env:
+          PYTHONUTF8: "1"
+        run: python tests/test_stacked.py
 
       - name: 手本の打ち手の選び方・長い実行の順番・Miai の窓口のテスト
         env:
