@@ -38,9 +38,18 @@ PC で並べて速く打つ（--jobs）と、分けて打って合わせる（--
   python -m training.duplicate ... --seed 1050 --seeds 50 --keep-games --out part2.json
   python -m training.duplicate --merge part1.json part2.json --out all.json   # 1000〜1099 を1回で打ったのと同じ結果
   --keep-games を付けると、半荘ごとの記録（units）も JSON に残します。
+
+本番の測り（holojan/miai-benchmark-protocol.md）で使うもの:
+  --save-logs DIR  全半荘の牌譜（mjai、1行1イベント）を DIR に gzip で残す。名前は seed<牌山>_a<A の席>.jsonl.gz
+  --delta 3        順位点の差 3 を見分けるのに要る牌山の数を、分散の上限（80%）から出す（試しの集計に使う）
+  区間は t 分布の 95% 区間（ci95_t、自由度 = 牌山の数 − 1）も出します。ci95 は今までどおり 1.96 の区間です。
+  集計の前に、どの牌山にも全部の席割りが決まった順にちょうど1回ずつあるかを確かめ、無ければ止めます
+  （1つでも欠けると、席の有利不利が両方に同じだけ配られなくなるため）。
+  モデル（.pt）が合法手に当たらず最初の合法手を打った回数も、Miai と同じく fallbacks に出します（0 のはず）。
 """
 
 import argparse
+import gzip
 import itertools
 import json
 import math
@@ -215,8 +224,27 @@ def game_record(a_seats, scores, ranks, luck, points_cfg=None):
     return rec
 
 
-def play_unit(a, b, seed, mode="1v3", ruleset="tenhou", points_cfg=None):
-    """1つの牌山で全部の席割りを打つ。戻り値: 半荘の記録の list。"""
+def log_name(seed, a_seats):
+    """牌譜のファイル名。例: seed020000_a02.jsonl.gz（牌山 20000、A が席 0 と 2）。"""
+    return f"seed{seed:06d}_a{''.join(map(str, a_seats))}.jsonl.gz"
+
+
+def save_log(log_dir, seed, a_seats, mlog):
+    """1半荘の牌譜を mjai の形（1行1イベント）で gzip に書く。戻り値: ファイル名。"""
+    name = log_name(seed, a_seats)
+    with gzip.open(Path(log_dir) / name, "wt", encoding="utf-8") as f:
+        for e in mlog:
+            f.write(json.dumps(dict(e), ensure_ascii=False) + "\n")
+    return name
+
+
+def read_log(path):
+    with gzip.open(path, "rt", encoding="utf-8") as f:
+        return [json.loads(line) for line in f if line.strip()]
+
+
+def play_unit(a, b, seed, mode="1v3", ruleset="tenhou", points_cfg=None, log_dir=None):
+    """1つの牌山で全部の席割りを打つ。戻り値: 半荘の記録の list。log_dir があれば牌譜も残す。"""
     games = []
     for j, a_seats in enumerate(arrangements(mode)):
         for p in (a, b):
@@ -224,7 +252,10 @@ def play_unit(a, b, seed, mode="1v3", ruleset="tenhou", points_cfg=None):
                 p.reseed(seed * 100 + j)
         players = [a if s in a_seats else b for s in range(4)]
         scores, ranks, mlog = play_logged(players, seed, ruleset)
-        games.append(game_record(a_seats, scores, ranks, luck_from_log(mlog), points_cfg))
+        rec = game_record(a_seats, scores, ranks, luck_from_log(mlog), points_cfg)
+        if log_dir:
+            rec["log"] = save_log(log_dir, seed, a_seats, mlog)
+        games.append(rec)
     return games
 
 
@@ -234,12 +265,12 @@ def _log_unit(log, i, n, seed, games):
         log(f"牌山 {i + 1}/{n}（シード {seed}）: 順位の差 A−B {d:+.2f}")
 
 
-def play_duplicate(a, b, seeds, mode="1v3", log=print, ruleset="tenhou", points_cfg=None):
+def play_duplicate(a, b, seeds, mode="1v3", log=print, ruleset="tenhou", points_cfg=None, log_dir=None):
     """seeds ごとに全部の席割りを打つ。戻り値: シードごとの半荘の記録の並び。"""
     seeds = list(seeds)
     units = []
     for i, seed in enumerate(seeds):
-        games = play_unit(a, b, seed, mode, ruleset, points_cfg)
+        games = play_unit(a, b, seed, mode, ruleset, points_cfg, log_dir)
         units.append(games)
         _log_unit(log, i, len(seeds), seed, games)
     return units
@@ -264,7 +295,7 @@ def _worker_init():
 
 def _worker_unit(job):
     """子のプロセスで1つの牌山を打つ。プレイヤーはプロセスごとに1回だけ作る（重みの読み込みを繰り返さない）。"""
-    a_spec, b_spec, device, base_seed, seed, mode, ruleset, points_cfg = job
+    a_spec, b_spec, device, base_seed, seed, mode, ruleset, points_cfg, log_dir = job
     key = (a_spec, b_spec, device, base_seed)
     if key not in _WORKER:
         a = make_player(a_spec, device, base_seed)
@@ -274,14 +305,14 @@ def _worker_unit(job):
     a, b = _WORKER[key]
     players = {id(p): p for p in (a, b)}.values()
     before = {p.name: (p.fallbacks, p.errors) for p in players if hasattr(p, "errors")}
-    games = play_unit(a, b, seed, mode, ruleset, points_cfg)
+    games = play_unit(a, b, seed, mode, ruleset, points_cfg, log_dir)
     counts = {p.name: (p.fallbacks - before[p.name][0], p.errors - before[p.name][1])
               for p in players if hasattr(p, "errors")}
     return games, counts
 
 
 def play_duplicate_parallel(a_spec, b_spec, seeds, jobs, mode="1v3", log=print, ruleset="tenhou",
-                            points_cfg=None, device="cpu", base_seed=1000):
+                            points_cfg=None, device="cpu", base_seed=1000, log_dir=None):
     """牌山ごとに別のプロセスで打つ。戻り値: (play_duplicate と同じ並び（シードの順）, Miai の {名前: [fallbacks, errors]})。
 
     どのプレイヤーも、1つの牌山の結果が「その牌山のシード」だけで決まる（reseed を持つか、決まった手を打つ）
@@ -289,7 +320,7 @@ def play_duplicate_parallel(a_spec, b_spec, seeds, jobs, mode="1v3", log=print, 
     """
     from concurrent.futures import ProcessPoolExecutor
     seeds = list(seeds)
-    work = [(a_spec, b_spec, device, base_seed, s, mode, ruleset, points_cfg) for s in seeds]
+    work = [(a_spec, b_spec, device, base_seed, s, mode, ruleset, points_cfg, log_dir) for s in seeds]
     units, counts = [], {}
     with ProcessPoolExecutor(max_workers=jobs, initializer=_worker_init) as ex:
         for i, (games, cnt) in enumerate(ex.map(_worker_unit, work)):
@@ -300,6 +331,21 @@ def play_duplicate_parallel(a_spec, b_spec, seeds, jobs, mode="1v3", log=print, 
                 c[1] += e
             _log_unit(log, i, len(seeds), seeds[i], games)
     return units, counts
+
+
+def check_units(units, mode, seeds=None):
+    """どの牌山にも、全部の席割りが arrangements(mode) の順にちょうど1回ずつあるかを確かめる。無ければ止める。
+
+    1つでも欠けたり並びがずれたりすると、席（親の順）・味方の並び・上家の有利不利が両方に同じだけ配られず、
+    summarize も席割りの番号（u[j]）をそろえて読めなくなるため。
+    """
+    want = [list(x) for x in arrangements(mode)]
+    for i, u in enumerate(units):
+        got = [list(g["a_seats"]) for g in u]
+        if got != want:
+            name = seeds[i] if seeds is not None else i
+            raise ValueError(f"牌山 {name} の席割りが {got} です（{mode} では {want} の順に1回ずつのはず）。"
+                             "この牌山を含む結果は使えません")
 
 
 def merge_results(parts):
@@ -364,10 +410,93 @@ def corrected(ys, cs, min_n=MIN_SEEDS_FOR_LUCK):
     return out, [_mean([b[k] for b in betas]) for k in range(len(betas[0]))]
 
 
+def _betacf(a, b, x):
+    """不完全ベータ関数の連分数（Numerical Recipes の betacf）。"""
+    qab, qap, qam = a + b, a + 1, a - 1
+    c, d = 1.0, 1 - qab * x / qap
+    d = 1 / (d if abs(d) > 1e-300 else 1e-300)
+    h = d
+    for m in range(1, 300):
+        m2 = 2 * m
+        for aa in (m * (b - m) * x / ((qam + m2) * (a + m2)), -(a + m) * (qab + m) * x / ((a + m2) * (qap + m2))):
+            d = 1 + aa * d
+            d = 1 / (d if abs(d) > 1e-300 else 1e-300)
+            c = 1 + aa / c
+            c = c if abs(c) > 1e-300 else 1e-300
+            h *= d * c
+        if abs(d * c - 1) < 1e-15:
+            break
+    return h
+
+
+def _betainc(a, b, x):
+    """正則化不完全ベータ関数 I_x(a, b)。"""
+    if x <= 0 or x >= 1:
+        return 0.0 if x <= 0 else 1.0
+    lb = math.lgamma(a + b) - math.lgamma(a) - math.lgamma(b) + a * math.log(x) + b * math.log(1 - x)
+    if x < (a + 1) / (a + b + 2):
+        return math.exp(lb) * _betacf(a, b, x) / a
+    return 1 - math.exp(lb) * _betacf(b, a, 1 - x) / b
+
+
+def t_quantile(p, df):
+    """t 分布の p 分位点（p > 0.5）。scipy を使わずに、累積分布を二分法で解く。"""
+    def cdf(t):
+        return 1 - 0.5 * _betainc(df / 2, 0.5, df / (df + t * t))
+    lo, hi = 0.0, 1000.0
+    for _ in range(200):
+        mid = (lo + hi) / 2
+        lo, hi = (mid, hi) if cdf(mid) < p else (lo, mid)
+    return (lo + hi) / 2
+
+
+def chi2_var_factor(df, p=0.8):
+    """標本の分散を何倍すれば、本当の分散の p 上限（正規分布の前提）になるか。df/χ²_(1−p)(df)。
+    χ² の分位点は Wilson–Hilferty の近似。40牌山（df=39）で約 1.24。"""
+    z = {0.8: 0.8416212335729143, 0.9: 1.2815515655446004, 0.95: 1.6448536269514722}[p]
+    k = df
+    q = k * (1 - 2 / (9 * k) - z * math.sqrt(2 / (9 * k))) ** 3
+    return k / q
+
+
+BOOTSTRAP_REPS = 10000
+
+
+def var_upper(xs, games_per_seed, p=0.8, reps=BOOTSTRAP_REPS, seed=0):
+    """牌山ごとの値 xs から、1半荘あたりの分散の p 上限を2つの出し方で出し、大きい方を use にする。
+      chi2     : 標本の分散 × df/χ²（正規分布の前提）
+      bootstrap: 牌山を選び直して（reps 回、種は固定）分散を出し、その p 分位点（裾の重さに強い）"""
+    import numpy as np
+    x = np.asarray(xs, dtype=float)
+    n = len(x)
+    if n < 3:
+        return None
+    base = float(x.var(ddof=1)) * games_per_seed
+    chi2 = base * chi2_var_factor(n - 1, p)
+    rng = np.random.default_rng(seed)
+    boot = x[rng.integers(0, n, size=(reps, n))].var(axis=1, ddof=1) * games_per_seed
+    b = float(np.quantile(boot, p))
+    return {"p": p, "var": base, "chi2": chi2, "bootstrap": b, "use": max(chi2, b)}
+
+
+Z_POWER = 2.8   # 両側 5% の 1.96 + 検出力 8割の 0.84（holojan/miai-benchmark-protocol.md の 4.）
+MIN_SEEDS_PLAN = MIN_SEEDS_FOR_LUCK
+
+
+def plan_seeds(var_use, delta, games_per_seed):
+    """差 delta を 8割の確からしさで見分けるのに要る半荘と牌山の数（牌山は MIN_SEEDS_PLAN 以上）。"""
+    games = math.ceil(var_use * (Z_POWER / delta) ** 2)
+    seeds = max(MIN_SEEDS_PLAN, math.ceil(games / games_per_seed))
+    return {"delta": delta, "var_upper": var_use, "games_needed": games, "seeds_needed": seeds,
+            "games": seeds * games_per_seed}
+
+
 def _interval(xs):
     m = _mean(xs)
     se = math.sqrt(_var(xs) / len(xs))
-    return {"mean": m, "se": se, "ci95": [m - 1.96 * se, m + 1.96 * se]}
+    q = t_quantile(0.975, len(xs) - 1) if len(xs) > 1 else float("nan")
+    return {"mean": m, "se": se, "ci95": [m - 1.96 * se, m + 1.96 * se],
+            "t": q, "ci95_t": [m - q * se, m + q * se]}
 
 
 def summarize(units, keys=LUCK_KEYS):
@@ -401,6 +530,7 @@ def summarize(units, keys=LUCK_KEYS):
             "luck_coef": dict(zip(keys, beta)) if beta else None,
             "var_per_game": {"independent": single_var, "luck_only": single_cv_var,
                              "duplicate": dup_var, "duplicate_luck": dup_cv_var},
+            "var_upper80": var_upper(unit_y_cv, G),
             "games_ratio": {"luck_only": ratio(single_cv_var), "duplicate": ratio(dup_var),
                             "duplicate_luck": ratio(dup_cv_var)},
         }
@@ -419,13 +549,35 @@ def report(res):
         lines.append(name)
         for k, label in (("duplicate", "席を回す"), ("duplicate_luck", "席を回す＋運の補正")):
             iv = r[k]
-            lines.append(f"  {label}: {iv['mean']:{unit}}  95%区間 [{iv['ci95'][0]:{unit}}, {iv['ci95'][1]:{unit}}]")
+            ci = iv.get("ci95_t", iv["ci95"])
+            lines.append(f"  {label}: {iv['mean']:{unit}}  95%区間（t） [{ci[0]:{unit}}, {ci[1]:{unit}}]")
         g = r["games_ratio"]
         if r["luck_coef"] is None:
             lines.append(f"  （牌山が {MIN_SEEDS_FOR_LUCK} 未満なので運の補正はしていません）")
         lines.append(f"  同じ精度に要る半荘数（普通の評価=1）: 運の補正だけ {g['luck_only']:.2f}、"
                      f"席を回す {g['duplicate']:.2f}、両方 {g['duplicate_luck']:.2f}")
+        vu = r.get("var_upper80")
+        if vu:
+            lines.append(f"  1半荘の分散（補正つき） {vu['var']:.1f}、80%上限 {vu['use']:.1f}"
+                         f"（χ² {vu['chi2']:.1f}、ブートストラップ {vu['bootstrap']:.1f}）")
+    if res.get("plan"):
+        pl = res["plan"]
+        lines.append(f"差 {pl['delta']} を見分けるのに要る数（分散の上限 {pl['var_upper']:.1f}）: "
+                     f"{pl['games_needed']} 半荘 → {pl['seeds_needed']} 牌山（{pl['games']} 半荘）")
+    for key, label in (("fallbacks", "合法手に当たらず代わりの手を打った回数"), ("errors", "エラーの回数")):
+        if res.get(key):
+            lines.append(f"{label}: " + "、".join(f"{k} {v}" for k, v in res[key].items()))
     return "\n".join(lines)
+
+
+def add_plan(res, delta):
+    """--delta のとき、順位点の差の分散の上限から要る牌山の数を足す（holojan のときだけ）。"""
+    if delta is None:
+        return
+    vu = (res.get("points_diff") or {}).get("var_upper80")
+    if not vu:
+        raise SystemExit("--delta は --ruleset holojan（順位点の差）で牌山が3つ以上のときに使えます")
+    res["plan"] = plan_seeds(vu["use"], delta, res["games_per_seed"])
 
 
 def main(argv=None):
@@ -444,6 +596,8 @@ def main(argv=None):
     ap.add_argument("--ruleset", choices=("tenhou", "holojan"), default="tenhou")
     ap.add_argument("--require-kiriage", action="store_true",
                     help="holojan のとき、切り上げ満貫の riichienv が入っていなければ止める")
+    ap.add_argument("--save-logs", type=Path, help="全半荘の牌譜（mjai）をこのフォルダに gzip で残す")
+    ap.add_argument("--delta", type=float, help="この順位点の差を見分けるのに要る牌山の数を出す（試しの集計用）")
     args = ap.parse_args(argv)
     if args.merge:
         return merge_main(args)
@@ -456,17 +610,23 @@ def main(argv=None):
         points_cfg = holojan_points_config()
 
     seeds = list(range(args.seed, args.seed + args.seeds))
+    log_dir = None
+    if args.save_logs:
+        args.save_logs.mkdir(parents=True, exist_ok=True)
+        log_dir = str(args.save_logs)
     t0 = time.time()
     log = None if args.quiet else print
     counts = {}
     if args.jobs > 1:
         a = b = None
         units, counts = play_duplicate_parallel(args.a, args.b, seeds, args.jobs, args.mode, log, args.ruleset, points_cfg,
-                                        args.device, args.seed)
+                                        args.device, args.seed, log_dir)
     else:
         a = make_player(args.a, args.device, args.seed)
         b = make_player(args.b, args.device, args.seed + 1) if args.b != args.a else a
-        units = play_duplicate(a, b, seeds, args.mode, log=log, ruleset=args.ruleset, points_cfg=points_cfg)
+        units = play_duplicate(a, b, seeds, args.mode, log=log, ruleset=args.ruleset, points_cfg=points_cfg,
+                               log_dir=log_dir)
+    check_units(units, args.mode, seeds)
     res = {"a": args.a, "b": args.b, "mode": args.mode, **summarize(units),
            "seconds": round(time.time() - t0, 1)}
     if args.ruleset != "tenhou":
@@ -480,6 +640,9 @@ def main(argv=None):
     for name, (f, e) in counts.items():
         res.setdefault("fallbacks", {})[name] = f
         res.setdefault("errors", {})[name] = e
+    if log_dir:
+        res["logs"] = log_dir
+    add_plan(res, args.delta)
     if args.keep_games:
         res["units"] = [{"seed": s, "games": g} for s, g in zip(seeds, units)]
     print(json.dumps({k: v for k, v in res.items() if k != "units"}, ensure_ascii=False))
@@ -493,6 +656,7 @@ def main(argv=None):
 def merge_main(args):
     parts = [json.loads(Path(p).read_text(encoding="utf-8")) for p in args.merge]
     head, seeds, units = merge_results(parts)
+    check_units(units, head["mode"], seeds)
     res = {"a": head["a"], "b": head["b"], "mode": head["mode"], **summarize(units),
            "seconds": round(sum(p.get("seconds", 0) for p in parts), 1)}
     if head.get("ruleset"):
@@ -505,6 +669,7 @@ def merge_main(args):
             for name, n in (p.get(key) or {}).items():
                 res.setdefault(key, {})[name] = res.get(key, {}).get(name, 0) + n
     res["merged_from"] = [str(p) for p in args.merge]
+    add_plan(res, args.delta)
     if args.keep_games:
         res["units"] = [{"seed": s, "games": g} for s, g in zip(seeds, units)]
     print(json.dumps({k: v for k, v in res.items() if k != "units"}, ensure_ascii=False))
