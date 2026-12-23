@@ -57,7 +57,6 @@ python tools/bot_history.py --bot-id 918 --versions docs/model_versions.csv   # 
 
 - `training/`: 自前のAIのモデル・学習・打ち比べ（同じ牌山で席を回す打ち比べ、ホロじゃん設定も）
 - `selfplay/`: 自己対戦（PPO）で鍛える仕組み
-- `tileeff/`: 牌効率の計算（向聴数・受け入れ枚数・2手先の受け入れ）
 - `tools/`: 牌譜の取得と変換、成績の集計、pxr の重みの取得、Windows のタスク登録、切り上げ満貫の riichienv を作る
 - `patches/`: riichienv に当てる切り上げ満貫の差分（ホロじゃん用）
 - `bot.py`・`pxr_agent.py`: ランク戦のボット
