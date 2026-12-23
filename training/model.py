@@ -148,6 +148,9 @@ class ModelAgent:
         self.model, ck = load(path, device)
         self.device = device
         self.step = ck.get("step")
+        self.name = f"model:{path}"
+        self.fallbacks = 0   # 選んだ番号が合法手に当たらず、最初の合法手を打った回数（0 のはず。打ち比べで数える）
+        self.errors = 0      # 使わない（Miai の窓口と同じ形で数えられるように置いておく）
 
     def new_game(self):
         pass
@@ -158,6 +161,7 @@ class ModelAgent:
         logits = self.model(torch.from_numpy(x.copy())[None].to(self.device),
                             torch.from_numpy(m)[None].to(self.device))
         action = obs.find_action(int(logits.argmax(1)))
-        if action is None:            # 念のため。番号が合法手に当たらなければ最初の合法手
+        if action is None:            # 念のため。番号が合法手に当たらなければ最初の合法手（その回数を数える）
+            self.fallbacks += 1
             action = obs.legal_actions()[0]
         return action

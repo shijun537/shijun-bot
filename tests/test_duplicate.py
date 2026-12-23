@@ -2,7 +2,7 @@
 
   python tests/test_duplicate.py
 
-pxr と torch は使いません（riichienv と numpy だけ）。
+pxr は使いません（riichienv と numpy だけ）。torch が入っていれば、モデル（.pt）の打ち手の試験もします。
 """
 import json
 import random
@@ -19,8 +19,40 @@ from training.baselines import RulePlayer, TsumogiriPlayer  # noqa: E402
 
 def test_arrangements():
     assert dup.arrangements("1v3") == [(0,), (1,), (2,), (3,)]
-    assert len(dup.arrangements("2v2")) == 6
+    arr = dup.arrangements("2v2")
+    assert len(arr) == 6
+    # 2v2: A の席の組の集まりと、B の席の組（残りの2席）の集まりが同じ → 席・味方の並び・上家の有利が両方に同じだけ
+    comp = [tuple(s for s in range(4) if s not in a) for a in arr]
+    assert sorted(comp) == sorted(arr)
+    assert [sum(s in a for a in arr) for s in range(4)] == [3, 3, 3, 3]
     print("席割り: OK")
+
+
+def test_check_units():
+    units = [[{"a_seats": list(a)} for a in dup.arrangements("2v2")] for _ in range(2)]
+    dup.check_units(units, "2v2")
+    for bad in (units[0][:5], units[0][1:] + units[0][:1], units[0][:5] + units[0][:1]):
+        try:
+            dup.check_units([units[1], bad], "2v2", [7, 8])
+            raise AssertionError("席割りの欠けや並びのずれで止まらなかった")
+        except ValueError as e:
+            assert "牌山 8" in str(e)
+    print("席割りのそろいの検査: OK")
+
+
+def test_stats():
+    """t の区間、分散の上限、要る牌山の数。"""
+    for df, want in ((1, 12.7062), (39, 2.0227), (76, 1.9917)):
+        assert abs(dup.t_quantile(0.975, df) - want) < 1e-3, df
+    assert abs(dup.chi2_var_factor(39) - 1.24) < 0.005
+    rnd = random.Random(0)
+    xs = [rnd.gauss(0, 9) for _ in range(40)]
+    vu = dup.var_upper(xs, 6)
+    assert vu == dup.var_upper(xs, 6)                    # 種を固定しているので毎回同じ
+    assert vu["use"] == max(vu["chi2"], vu["bootstrap"]) and vu["chi2"] > vu["var"]
+    assert dup.plan_seeds(526.4 * 1.24, 3, 6)["seeds_needed"] == 95
+    assert dup.plan_seeds(100, 3, 6)["seeds_needed"] == 40  # 少なくとも40牌山
+    print("t の区間・分散の上限・牌山の数: OK")
 
 
 def test_same_walls():
@@ -100,11 +132,86 @@ def test_parallel_and_merge():
     print(f"並べて打つ・分けて合わせる: OK（1本ずつ {t_seq:.1f} 秒、4プロセス {t_par:.1f} 秒）")
 
 
+def test_swap():
+    """A と B を入れ替えて同じ牌山を打つと、牌山ごとの差がちょうど符号だけ逆になる（席の回しがそろっていることの試験）。"""
+    common = ["--mode", "2v2", "--seeds", "4", "--quiet", "--keep-games", "--ruleset", "tenhou"]
+    r1 = dup.main(["--a", "rule", "--b", "tsumogiri"] + common)
+    r2 = dup.main(["--a", "tsumogiri", "--b", "rule"] + common)
+    for u1, u2 in zip(r1["units"], r2["units"]):
+        for key in ("rank_diff", "score_diff"):
+            m1 = sum(g[key] for g in u1["games"]) / 6
+            m2 = sum(g[key] for g in u2["games"]) / 6
+            assert abs(m1 + m2) < 1e-9, (u1["seed"], key, m1, m2)
+    print("入れ替えると符号だけ逆: OK")
+
+
+def test_save_logs():
+    """--save-logs で全半荘の牌譜が残り、読み直すと同じ運の量になる。残さないときと結果は同じ。"""
+    common = ["--a", "rule", "--b", "tsumogiri", "--mode", "2v2", "--seeds", "2", "--quiet", "--keep-games"]
+    with tempfile.TemporaryDirectory() as d:
+        logs = Path(d) / "logs"
+        r = dup.main(common + ["--save-logs", str(logs), "--jobs", "2"])
+        plain = dup.main(common)
+        files = sorted(p.name for p in logs.iterdir())
+        assert len(files) == 12 and files[0] == "seed001000_a01.jsonl.gz", files
+        for u, pu in zip(r["units"], plain["units"]):
+            for g, pg in zip(u["games"], pu["games"]):
+                log = dup.read_log(logs / g.pop("log"))
+                assert sum(e["type"] == "start_kyoku" for e in log) >= 1
+                luck = dup.luck_from_log(log)
+                b = [s for s in range(4) if s not in g["a_seats"]]
+                want = sum(luck["draw"][s] for s in g["a_seats"]) / 2 - sum(luck["draw"][s] for s in b) / 2
+                assert abs(want - g["luck_draw"]) < 1e-9
+                assert g == pg
+    print("牌譜の保存: OK")
+
+
+def test_model_fallbacks():
+    """モデル（.pt）が合法手に当たらなかった回数を数え、打ち比べの fallbacks に出す。torch が無ければ飛ばす。"""
+    try:
+        import torch  # noqa: F401
+    except ImportError:
+        print("モデルの打ち手: torch が無いので飛ばします")
+        return
+    from training.model import PRESETS, ModelAgent, PolicyNet, save
+
+    class NoMatch:
+        """find_action だけ「当たらない」と返す観測（ほかは本物に任せる）。"""
+        def __init__(self, obs):
+            self._obs = obs
+
+        def find_action(self, i):
+            return None
+
+        def __getattr__(self, k):
+            return getattr(self._obs, k)
+
+    with tempfile.TemporaryDirectory() as d:
+        pt = Path(d) / "tiny.pt"
+        torch.manual_seed(0)
+        save(pt, PolicyNet(**PRESETS["tiny"]), 0)
+        agent = ModelAgent(str(pt))
+        from riichienv import RiichiEnv
+        env = RiichiEnv(game_mode="4p-red-half", rule=dup.make_rule(), seed=1)
+        obs = env.reset()
+        s, o = sorted(obs.items())[0]
+        a = agent.act(NoMatch(o))
+        assert agent.fallbacks == 1 and a is not None
+        r = dup.main(["--a", str(pt), "--b", "rule", "--mode", "2v2", "--seeds", "1", "--quiet"])
+        assert r["fallbacks"] == {f"model:{pt}": 0} and r["errors"] == {f"model:{pt}": 0}, r.get("fallbacks")
+    print("モデルの打ち手の数え: OK")
+
+
 if __name__ == "__main__":
     test_arrangements()
+    test_check_units()
+    test_stats()
     test_same_walls()
     test_luck()
     test_corrected()
     test_cli()
     test_parallel_and_merge()
+    test_swap()
+    test_save_logs()
+    test_model_fallbacks()
     print("すべて OK")
