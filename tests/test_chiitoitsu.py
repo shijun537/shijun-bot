@@ -1,0 +1,213 @@
+"""research/chiitoitsu（七対子の癖の測り）のテスト。riichienv も torch も使いません。
+
+  python tests/test_chiitoitsu.py
+"""
+
+import gzip
+import json
+import random
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from research.chiitoitsu import analyze, bench, routes, sample  # noqa: E402
+from research.chiitoitsu.inputs import quantities, reg_version, value_of  # noqa: E402
+from research.chiitoitsu.positions import positions_in_game  # noqa: E402
+from tileeff import shanten  # noqa: E402
+from tileeff.tiles import parse_hand, tile_to_mjai  # noqa: E402
+
+
+def test_shanten_forms():
+    rnd = random.Random(1)
+    for _ in range(300):
+        tiles = rnd.sample(range(136), 14)
+        c = [0] * 34
+        for t in tiles:
+            c[t // 4] += 1
+        assert routes.all_shanten(c) == shanten(c, forms="all")
+        assert routes.regular_shanten(c) == shanten(c, forms="regular")
+    h = parse_hand("1144m22p77s1155z9p5s")
+    assert routes.chiitoi_shanten(h) == 0 and routes.regular_shanten(h) == 3
+    print("向聴数（形ごと）: OK")
+
+
+def test_chiitoi_ukeire_bruteforce():
+    """七対子の受け入れを、引いて切る全通りで数えたものと比べる。"""
+    rnd = random.Random(2)
+    for _ in range(100):
+        kinds = rnd.sample(range(34), 6)
+        tiles = []
+        for k in kinds[:rnd.randint(2, 5)]:
+            tiles += [k, k]
+        while len(tiles) < 13:
+            t = rnd.randrange(34)
+            if tiles.count(t) < 4:
+                tiles.append(t)
+        h13 = [tiles.count(t) for t in range(34)]
+        rem = [4 - h13[t] for t in range(34)]
+        base = routes.chiitoi_shanten(h13)
+        brute = 0
+        for t in range(34):
+            if rem[t] <= 0:
+                continue
+            h14 = list(h13)
+            h14[t] += 1
+            done = sum(1 for x in h14 if x == 2) == 7          # 和了形（七対子）
+            best = min(routes.chiitoi_shanten([h14[i] - (i == d) for i in range(34)]) for d in range(34) if h14[d])
+            brute += rem[t] if (done or best < base) else 0
+        assert routes.chiitoi_ukeire(list(h13), rem) == brute
+    print("七対子の受け入れ: OK")
+
+
+def test_lean_and_side():
+    # 面子2つ（123m・456p）と対子4組（77m・99p・22s・55z）。通常の手は一向聴、七対子は二向聴（計画の D3 の形）。
+    # 通常の手の最善は対子の片方を切る打牌、七対子の最善は面子を崩す打牌で、面子を崩す打牌は七対子寄り。
+    h = parse_hand("12377m45699p22s55z")
+    assert sum(h) == 14
+    c = routes.classify(h)
+    assert c["pairs"] == 4 and c["cmp"] == ">" and c["reg_sh14"] == 1 and c["chi_sh14"] == 2
+    assert set(c["reg_best"]) == {6, 17, 19, 31}
+    assert set(c["side"]) == set(c["lean"]) == {0, 1, 2, 12, 13, 14}
+    # 対子5組で七対子の向聴数が通常の手より小さい手
+    h2 = parse_hand("1144m2299p77s13z59s")
+    c2 = routes.classify(h2)
+    assert sum(h2) == 14 and c2["pairs"] == 5 and c2["cmp"] == "<"
+    assert set(c2["lean"]) <= set(c2["chi_best"]) | {r["tile"] for r in routes.route_table(h2)}
+    print("七対子側・七対子寄り: OK")
+
+
+def test_quantities_names():
+    q = quantities(parse_hand("1144m22p77s1155z9p5s"))
+    assert q["scalar"]["sh14_all"] == 0 and q["scalar"]["sh14_reg"] == 3
+    assert reg_version("sh14_all/8") == "sh14_reg/8" and reg_version("n_kinds/34") is None
+    assert value_of(q, "sh14_reg/8")[0] == 3 / 8
+    assert len(value_of(q, "keep_all")) == 34
+    print("入力の量: OK")
+
+
+def random_game(rnd, n_kyoku=2, pair_bias=0.7):
+    """鳴き・立直なしで、全員の手が見える簡単な対局（対子を残しやすい打ち方）を作る。"""
+    ev = [{"type": "start_game", "names": ["a", "b", "c", "d"], "game_uuid": f"g{rnd.random():.8f}"}]
+    for ky in range(n_kyoku):
+        wall = [tile_to_mjai(t // 4) for t in range(136)]
+        rnd.shuffle(wall)
+        hands = [[wall.pop() for _ in range(13)] for _ in range(4)]
+        ev.append({"type": "start_kyoku", "bakaze": "E", "kyoku": ky + 1, "honba": 0, "kyotaku": 0, "oya": ky % 4,
+                   "dora_marker": wall.pop(), "scores": [25000] * 4, "tehais": [list(h) for h in hands]})
+        seat = ky % 4
+        for _ in range(70):
+            if not wall:
+                break
+            p = wall.pop()
+            ev.append({"type": "tsumo", "actor": seat, "pai": p})
+            hands[seat].append(p)
+            singles = [x for x in hands[seat] if hands[seat].count(x) == 1]
+            out = rnd.choice(singles) if singles and rnd.random() < pair_bias else rnd.choice(hands[seat])
+            hands[seat].remove(out)
+            ev.append({"type": "dahai", "actor": seat, "pai": out, "tsumogiri": out == p})
+            seat = (seat + 1) % 4
+        ev.append({"type": "ryukyoku", "deltas": [0, 0, 0, 0]})
+        ev.append({"type": "end_kyoku"})
+    ev.append({"type": "end_game"})
+    return ev
+
+
+def test_positions_sample_analyze():
+    rnd = random.Random(3)
+    recs = []
+    for gi in range(30):
+        ev = random_game(rnd)
+        rs, skipped = positions_in_game(ev, {0, 2}, gid=f"g{gi}", min_pairs=2)
+        for r in rs:
+            assert r["seat"] in (0, 2) and sum(r["hand"]) == 14 and r["pairs"] >= 2
+            assert r["act"] in [row["tile"] for row in r["rows"]]
+            r["file"], r["date"] = f"g{gi}.json.gz", "2026-12-22"
+        recs += rs
+    assert recs, "場面が1つも集まらない"
+    chosen = sample.choose(recs, seed=0)
+    assert chosen and len({(c["id"], c["set"]) for c in chosen}) == len(chosen)
+    # 決まった乱数: 2回選んで同じ
+    assert [c["id"] for c in sample.choose(recs, seed=0)] == [c["id"] for c in chosen]
+    # 作り物の点数: e8 は手本と同じ牌、it は七対子寄りがあればそれを選ぶ。(b′) は手本と同じ
+    scores = []
+    for c in chosen:
+        lean = c["lean"] or c.get("side") or []
+        for model, v, pick in (("e8", "a", c["act"]), ("it", "a", lean[0] if lean else c["act"]),
+                               ("e8", "b", c["act"]), ("it", "b", c["act"])):
+            if v == "b" and c["set"] != "lean":
+                continue
+            scores.append({"id": c["id"], "set": c["set"], "sub": c["sub"], "model": model, "variant": v,
+                           "changed": True, "argmax": pick, "p": {str(pick): 1.0}})
+    with tempfile.TemporaryDirectory() as d:
+        sp, scp = Path(d) / "s.jsonl.gz", Path(d) / "sc.jsonl.gz"
+        for path, rows in ((sp, chosen), (scp, scores)):
+            with gzip.open(path, "wt", encoding="utf-8") as f:
+                for r in rows:
+                    f.write(json.dumps(r) + "\n")
+        out = Path(d) / "a.json"
+        analyze.REPS = 300
+        analyze.main(["--sample", str(sp), "--scores", str(scp), "--imit", "e8", "--selfplay", "it",
+                      "--out", str(out)])
+        res = json.loads(out.read_text())
+    c2 = res["check2"]
+    assert abs(c2["rates"]["teacher"] - c2["rates"]["e8"]) < 1e-9
+    if c2["rates"]["it"] > c2["rates"]["e8"]:
+        assert c2["selfplay_minus_imit"]["diff"] > 0
+    assert res["sanity"]["unchanged_but_differs"] == 0
+    print(f"場面 {len(recs)} 件、選んだ {len(chosen)} 件、集計: OK")
+
+
+def test_bench_points_and_r2():
+    assert bench.ko_value(2) == (1600, (400, 800)) and bench.ko_value(5)[0] == 8000 and bench.ko_value(6)[0] == 12000
+    h13 = parse_hand("1144m2299p77s55z3s")
+    assert bench.chiitoi_wait(h13) == 20
+    # オーラス、自分（席3・子）がラスで3着と 7,000 点差。黙聴は 2翻 1,600（ツモ 3翻 3,200）で届かない。
+    # 立直して裏ドラが2翻乗ると 5翻 8,000 で届く → 本問の形。
+    scores = [40000, 30000, 18000, 11000]
+    same, up, han = bench.r2_check(scores, 3, 0, h13, 20, dora=[], n_red=0, honba=0, kyotaku=0)
+    assert han == 2 and same and up
+    # 3着との差が 1,000 点なら、黙聴のロンでも上がる → 対の形
+    same2, up2, _ = bench.r2_check([40000, 30000, 12000, 11000], 3, 0, h13, 20, [], 0, 0, 0)
+    assert not same2 and up2
+    print("点数と R2 の判定: OK")
+
+
+def test_bench_mine_and_sheet():
+    rnd = random.Random(7)
+    cands = []
+    for gi in range(150):
+        ev = random_game(rnd, pair_bias=0.85)
+        rows = bench.mine_game(ev, f"g{gi}")
+        for r in rows:
+            r["id"] = f"{r['type']}:g{gi}:{r['ky']}:{r['seat']}:{r['turn']}"
+            assert sum(r["hand"]) in (13, 14)
+        cands += rows
+    kinds = {(c["type"], c["kind"]) for c in cands}
+    assert ("D3", "main") in kinds and ("E2", "contrast") in kinds and ("E3", "main") in kinds, kinds
+    chosen = bench.select(cands)
+    assert all(sum(1 for c in chosen if c["type"] == t and c["kind"] == k) <= n
+               for t, (nm, nc) in bench.PLAN.items() for k, n in (("main", nm), ("contrast", nc)))
+    tiles = Path("/mnt/project-files/holojan/questionnaire/tiles")
+    if tiles.exists():
+        with tempfile.TemporaryDirectory() as d:
+            cp = Path(d) / "c.jsonl.gz"
+            with gzip.open(cp, "wt", encoding="utf-8") as f:
+                for c in cands:
+                    f.write(json.dumps(c) + "\n")
+            bench.main(["sheet", "--candidates", str(cp), "--tiles", str(tiles), "--out", str(Path(d) / "o")])
+            assert (Path(d) / "o" / "answers.csv").exists() and (Path(d) / "o" / "SHA256.txt").exists()
+    print(f"ベンチマークの候補 {len(cands)} 件、選んだ {len(chosen)} 問: OK")
+
+
+if __name__ == "__main__":
+    test_shanten_forms()
+    test_chiitoi_ukeire_bruteforce()
+    test_lean_and_side()
+    test_quantities_names()
+    test_positions_sample_analyze()
+    test_bench_points_and_r2()
+    test_bench_mine_and_sheet()
+    print("すべて OK")
