@@ -17,7 +17,7 @@
 | analyze.py | 段2・3 の集計と判定（半荘ごとのブートストラップ） | numpy |
 | falsify.py | 段1.5: 七対子寄りと判定した50局面の画像と答えの用紙、答えの数え上げ | Pillow |
 | bench.py | ベンチマーク A の七対子 v1 の候補を牌譜から拾い、問の画像と答えの用紙を作る | Pillow |
-| render.py | 局面を画像にする（牌の絵は `holojan/questionnaire/tiles/`、oshijong.com の牌、CC BY 4.0） | Pillow |
+| render.py | 局面を画像にする（牌の絵は同じフォルダの `tiles/`、oshijong.com の牌、CC BY 4.0） | Pillow |
 
 テスト（作り物の対局を使う。riichienv も torch も要りません）:
 
@@ -37,7 +37,6 @@ git checkout chiitoitsu-measure
 python tests/test_chiitoitsu.py
 set E8=runs\<e8-imit の学習のフォルダ>
 set IT=runs\hj-sp-R1-s0\checkpoints\it_01000.pt
-set TILES=<共有フォルダの holojan\questionnaire\tiles を置いた場所>
 ```
 
 `E8` のフォルダに `players.json`（手本に選んだ打ち手）と重みがあることを先に確かめます。
@@ -54,7 +53,7 @@ python research/chiitoitsu/probe_channels.py --positions runs\chiitoitsu\positio
 
 ### 段1.5（Shijun さん 30分）
 ```
-python research/chiitoitsu/falsify.py make --sample runs\chiitoitsu\sample.jsonl.gz --tiles %TILES% --out runs\chiitoitsu\falsify
+python research/chiitoitsu/falsify.py make --sample runs\chiitoitsu\sample.jsonl.gz --out runs\chiitoitsu\falsify
 ```
 `falsify-1.png`〜`falsify-5.png` を見て、`answers.csv` に「打ってよい手」を記号で書きます（どれを七対子寄りと判定したかは見せていません）。
 ```
@@ -71,7 +70,7 @@ python research/chiitoitsu/analyze.py --sample runs\chiitoitsu\sample.jsonl.gz -
 ### ベンチマーク A の七対子 v1（候補を拾って用紙を作るだけ。数分）
 ```
 python research/chiitoitsu/bench.py mine --games-dir data\riichilab\games4p --since 2026-12-21 --exclude runs\chiitoitsu\sample.jsonl.gz --out runs\chiitoitsu\bench-candidates.jsonl.gz --workers 8
-python research/chiitoitsu/bench.py sheet --candidates runs\chiitoitsu\bench-candidates.jsonl.gz --tiles %TILES% --out runs\chiitoitsu\bench-v1
+python research/chiitoitsu/bench.py sheet --candidates runs\chiitoitsu\bench-candidates.jsonl.gz --out runs\chiitoitsu\bench-v1
 ```
 `bench-v1\SHA256.txt` の値を results.md に書いて v1 を固定します。足りない型は、Shijun さんが手で作る問で補います。
 
@@ -80,5 +79,5 @@ python research/chiitoitsu/bench.py sheet --candidates runs\chiitoitsu\bench-can
 書き方は `bench.py` の説明の「手で作る問」にあります。R2 は「黙聴の和了で着順が変わらず、立直なら上がりうるか」を
 点数から計算して表示するので、本問・対の点差が合っているかをその場で確かめられます。
 ```
-python research/chiitoitsu/bench.py custom --spec <問の書き出し.jsonl> --tiles %TILES% --out runs\chiitoitsu\bench-v1-hand
+python research/chiitoitsu/bench.py custom --spec <問の書き出し.jsonl> --out runs\chiitoitsu\bench-v1-hand
 ```

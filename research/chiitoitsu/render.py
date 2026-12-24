@@ -1,4 +1,4 @@
-"""局面を画像にする（Pillow が要る）。牌の絵は holojan/questionnaire/tiles/ の PNG（oshijong.com の牌、CC BY 4.0）。
+"""局面を画像にする（Pillow が要る）。牌の絵は同じフォルダの tiles/ の PNG（oshijong.com の牌、CC BY 4.0。tiles/ATTRIBUTION.md）。
 
 1つの局面 = 状況の文、場に見えている牌（4人の河・副露・ドラ表示牌）、手牌、選択肢の記号。
 赤5は絵が無いので、手牌の下に文字で書く。
@@ -11,6 +11,7 @@ from pathlib import Path
 NAMES = [f"{n}{s}" for s in "mps" for n in range(1, 10)] + ["Ez", "Sz", "Wz", "Nz", "Pz", "Fz", "Cz"]
 JA = [f"{n}{s}" for s in ("萬", "筒", "索") for n in range(1, 10)] + ["東", "南", "西", "北", "白", "發", "中"]
 LETTERS = "ABCDEFGHIJKLMNOP"
+TILES_DIR = Path(__file__).resolve().parent / "tiles"
 CREDIT = "牌の絵: oshijong.com の牌生成（CC BY 4.0）"
 FONT_CANDIDATES = ("/usr/share/fonts/opentype/ipafont-gothic/ipag.ttf",
                    "C:/Windows/Fonts/meiryo.ttc", "C:/Windows/Fonts/msgothic.ttc",
@@ -22,10 +23,10 @@ def tile_ja(t):
 
 
 class Canvas:
-    def __init__(self, tiles_dir, width=1400, scale=0.5, font_path=None):
+    def __init__(self, tiles_dir=None, width=1400, scale=0.5, font_path=None):
         from PIL import Image, ImageDraw, ImageFont
         self.Image, self.ImageFont = Image, ImageFont
-        self.tiles_dir = Path(tiles_dir)
+        self.tiles_dir = Path(tiles_dir) if tiles_dir else TILES_DIR
         self.W, self.M, self.S = width, 40, scale
         self.font_path = font_path or next((f for f in FONT_CANDIDATES if Path(f).exists()), None)
         self.img = Image.new("RGB", (width, 8000), "white")

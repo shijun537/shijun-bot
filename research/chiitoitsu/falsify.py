@@ -4,7 +4,7 @@
 各局面で「打ってよい手（いくつでも）」を記号で答えてもらい、七対子寄りの打牌が入っていれば「人でも打つ」と数える。
 3割以上が「人でも打つ」なら、結果を読む前に定義を直す（計画 13.5 の段1.5、results.md に先に書いた線）。
 
-  作る:   python research/chiitoitsu/falsify.py make --sample runs/chiitoitsu/sample.jsonl.gz --tiles <牌の絵の置き場> \
+  作る:   python research/chiitoitsu/falsify.py make --sample runs/chiitoitsu/sample.jsonl.gz \
               --out runs/chiitoitsu/falsify
   数える: python research/chiitoitsu/falsify.py count --dir runs/chiitoitsu/falsify
 """
@@ -102,7 +102,7 @@ def main(argv=None):
     sub = ap.add_subparsers(dest="cmd", required=True)
     m = sub.add_parser("make")
     m.add_argument("--sample", type=Path, required=True)
-    m.add_argument("--tiles", type=Path, required=True)
+    m.add_argument("--tiles", type=Path, help="牌の絵の置き場（省略すると research/chiitoitsu/tiles）")
     m.add_argument("--out", type=Path, required=True)
     c = sub.add_parser("count")
     c.add_argument("--dir", type=Path, required=True)

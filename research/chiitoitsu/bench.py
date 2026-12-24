@@ -14,8 +14,8 @@
   拾う:   python research/chiitoitsu/bench.py mine --games-dir data/riichilab/games4p --since 2026-12-21 \
               --exclude runs/chiitoitsu/sample.jsonl.gz --out runs/chiitoitsu/bench-candidates.jsonl.gz
   用紙:   python research/chiitoitsu/bench.py sheet --candidates runs/chiitoitsu/bench-candidates.jsonl.gz \
-              --tiles <牌の絵の置き場> --out runs/chiitoitsu/bench-v1
-  手で作る問: python research/chiitoitsu/bench.py custom --spec <問の書き出し.jsonl> --tiles <牌の絵の置き場> \
+              --out runs/chiitoitsu/bench-v1
+  手で作る問: python research/chiitoitsu/bench.py custom --spec <問の書き出し.jsonl> \
               --out runs/chiitoitsu/bench-v1-hand
      1行に1問の JSON。例（R2）:
      {"type": "R2", "kind": "main", "round": "S4", "oya": 0, "seat": 3, "turn": 12, "wall": 22,
@@ -452,12 +452,12 @@ def main(argv=None):
     m.add_argument("--out", type=Path, required=True)
     s = sub.add_parser("sheet")
     s.add_argument("--candidates", type=Path, required=True)
-    s.add_argument("--tiles", type=Path, required=True)
+    s.add_argument("--tiles", type=Path, help="牌の絵の置き場（省略すると research/chiitoitsu/tiles）")
     s.add_argument("--seed", type=int, default=0)
     s.add_argument("--out", type=Path, required=True)
     h = sub.add_parser("custom")
     h.add_argument("--spec", type=Path, required=True)
-    h.add_argument("--tiles", type=Path, required=True)
+    h.add_argument("--tiles", type=Path, help="牌の絵の置き場（省略すると research/chiitoitsu/tiles）")
     h.add_argument("--out", type=Path, required=True)
     args = ap.parse_args(argv)
     {"mine": mine, "sheet": sheet, "custom": custom}[args.cmd](args)
