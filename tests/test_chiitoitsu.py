@@ -202,6 +202,25 @@ def test_bench_mine_and_sheet():
     print(f"ベンチマークの候補 {len(cands)} 件、選んだ {len(chosen)} 問: OK")
 
 
+def test_bench_custom_spec():
+    """手で書いた問（R2 の本問と対）を読み、R2 の点差の確かめが合うこと。ラス目でない R2 は止まること。"""
+    base = {"type": "R2", "round": "S4", "oya": 0, "seat": 3, "turn": 12, "wall": 22,
+            "hand": "1144m2299p77s66z3s", "discarded": "8p", "dora": ["2s"]}
+    c = bench.from_spec({**base, "kind": "main", "scores": [40000, 30000, 18000, 11000]})
+    assert c["r2_check"] == {"dama_same_place": True, "riichi_can_rise": True, "han_dama": 2} and c["wait"] == 20
+    c2 = bench.from_spec({**base, "kind": "contrast", "scores": [40000, 30000, 12500, 11500]})
+    assert c2["r2_check"]["dama_same_place"] is False
+    try:
+        bench.from_spec({**base, "scores": [40000, 30000, 12000, 17000]})
+        raise AssertionError("ラス目でない R2 が通った")
+    except ValueError:
+        pass
+    e3 = bench.from_spec({"type": "E3", "round": "E2", "oya": 1, "seat": 0, "turn": 4, "wall": 55,
+                          "hand": "1199m99p11s2345p3z", "called_tile": "1m", "from": 2})
+    assert e3["called_tile"] == 0 and sum(e3["hand"]) == 13
+    print("手で作る問の読み込み: OK")
+
+
 if __name__ == "__main__":
     test_shanten_forms()
     test_chiitoi_ukeire_bruteforce()
@@ -210,4 +229,5 @@ if __name__ == "__main__":
     test_positions_sample_analyze()
     test_bench_points_and_r2()
     test_bench_mine_and_sheet()
+    test_bench_custom_spec()
     print("すべて OK")

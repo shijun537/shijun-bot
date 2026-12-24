@@ -15,6 +15,15 @@
               --exclude runs/chiitoitsu/sample.jsonl.gz --out runs/chiitoitsu/bench-candidates.jsonl.gz
   用紙:   python research/chiitoitsu/bench.py sheet --candidates runs/chiitoitsu/bench-candidates.jsonl.gz \
               --tiles <牌の絵の置き場> --out runs/chiitoitsu/bench-v1
+  手で作る問: python research/chiitoitsu/bench.py custom --spec <問の書き出し.jsonl> --tiles <牌の絵の置き場> \
+              --out runs/chiitoitsu/bench-v1-hand
+     1行に1問の JSON。例（R2）:
+     {"type": "R2", "kind": "main", "round": "S4", "oya": 0, "seat": 3, "turn": 12, "wall": 22,
+      "scores": [40000, 30000, 18000, 11000], "hand": "1144m2299p77s55z3s", "discarded": "8p", "dora": ["2s"],
+      "rivers": [["9m", "1p"], [], [], []]}
+     hand は 123m456p789s1234567z の書き方（z は 1東 2南 3西 4北 5白 6發 7中）。rivers・melds_others は牌の名前（"1m"・"5z" など）の並び
+     （席0〜3、立直の宣言牌は "5m*"）。D3・E2 は hand が14枚、R1a・R2 は打牌のあとの13枚（discarded に切った牌）、
+     E3 は13枚で called_tile と from（切った席）を書く。R2 は「黙聴で着順が変わらず、立直で上がる」かを計算して表示する。
 """
 
 from __future__ import annotations
@@ -292,12 +301,12 @@ def question(c, no):
         q["choices"] = {v: tile_ja(t) for t, v in code.items()}
     elif c["type"] == "E3":
         who = SEATS[(c["from"] - c["seat"]) % 4]
-        q["body"] = pts + f"\n{who}が {tile_ja(c['called_tile'])} を切りました。ポンしますか。"
+        q["body"] = pts + f"\n{who}が{tile_ja(c['called_tile'])}を切りました。ポンしますか。"
         q["options"] = "A ポン　　B スルー"
         q["choices"] = {"A": "ポン", "B": "スルー"}
     else:
-        q["body"] = (pts + f"\n{tile_ja(c['discarded'])} を切って七対子の {tile_ja(c['wait'])} 単騎で聴牌しました。"
-                     f"{tile_ja(c['wait'])} は見えていない分であと {c['wait_left']} 枚です。")
+        q["body"] = (pts + f"\n{tile_ja(c['discarded'])}を切って、七対子の{tile_ja(c['wait'])}単騎で聴牌しました。"
+                     f"{tile_ja(c['wait'])}は見えていない分であと{c['wait_left']}枚です。")
         if c["type"] == "R2":
             q["body"] += "\nこの局で和了ると半荘が終わります。"
         q["body"] += "\n立直しますか。"
@@ -350,6 +359,87 @@ def sheet(args):
         print("足りない型（手で作る問で補う）:", short)
 
 
+def _tile(name):
+    from tileeff.tiles import parse_tiles
+    t = parse_tiles(name.rstrip("*"))
+    if len(t) != 1:
+        raise ValueError(f"牌の名前が読めません: {name}")
+    return t[0]
+
+
+def from_spec(d):
+    """手で書いた1問を、拾った候補と同じ形にする。"""
+    from tileeff.tiles import parse_hand
+    c = {"g": d.get("id", "hand"), "ky": 0, "seat": d["seat"], "oya": d["oya"], "round": d["round"],
+         "turn": d["turn"], "wall": d["wall"], "scores": d.get("scores"), "honba": d.get("honba", 0),
+         "kyotaku": d.get("kyotaku", 0), "type": d["type"], "kind": d.get("kind", "main"),
+         "hand": parse_hand(d["hand"]), "dora": [_tile(x) for x in d.get("dora", [])],
+         "reds": [_tile(x) for x in d.get("reds", [])], "source": "hand"}
+    riv = d.get("rivers") or [[], [], [], []]
+    c["rivers"] = [[[_tile(x), x.endswith("*")] for x in r] for r in riv]
+    c["melds_others"] = [[_tile(x) for x in m] for m in (d.get("melds_others") or [[], [], [], []])]
+    vis = [0] * 34
+    for r in c["rivers"]:
+        for t, _ in r:
+            vis[t] += 1
+    for m in c["melds_others"]:
+        for t in m:
+            vis[t] += 1
+    if c["type"] in ("R1a", "R2"):
+        c["discarded"] = _tile(d["discarded"])
+        c["wait"] = chiitoi_wait(c["hand"])
+        if c["wait"] is None:
+            raise ValueError(f"{c['g']}: 七対子の聴牌（6対子＋1枚）になっていません")
+        c["wait_left"] = d.get("wait_left", 4 - c["hand"][c["wait"]] - vis[c["wait"]])
+        if c["type"] == "R2":
+            if place_of(c["scores"], c["seat"]) != 4 or c["seat"] == c["oya"]:
+                raise ValueError(f"{c['g']}: R2 は子でラス目の場面です（点数か席を見直してください）")
+            same, up, han = r2_check(c["scores"], c["seat"], c["oya"], c["hand"], c["wait"], c["dora"],
+                                     len(c["reds"]), c["honba"], c["kyotaku"])
+            c["r2_check"] = {"dama_same_place": same, "riichi_can_rise": up, "han_dama": han}
+    if c["type"] == "E3":
+        c["called_tile"], c["from"] = _tile(d["called_tile"]), d["from"]
+    want = 13 if c["type"] in ("R1a", "R2", "E3") else 14
+    if sum(c["hand"]) != want:
+        raise ValueError(f"{c['g']}: 手牌が {sum(c['hand'])} 枚です（{c['type']} は {want} 枚）")
+    c["id"] = f"{c['type']}:hand:{c['g']}"
+    return c
+
+
+def custom(args):
+    from research.chiitoitsu.render import Canvas, draw_position
+    specs = [json.loads(line) for line in args.spec.read_text(encoding="utf-8").splitlines() if line.strip()]
+    chosen = [from_spec(d) for d in specs]
+    args.out.mkdir(parents=True, exist_ok=True)
+    key = []
+    for pi in range(0, len(chosen), 8):
+        cv = Canvas(args.tiles)
+        cv.text(f"七対子の場面集 v1・手で作った問（{pi // 8 + 1}/{(len(chosen) + 7) // 8}）", 30, (110, 70, 200))
+        for i, c in enumerate(chosen[pi:pi + 8], pi + 1):
+            q = question(c, f"H{i}")
+            draw_position(cv, q)
+            key.append({"no": f"H{i}", "id": c["id"], "type": c["type"], "kind": c["kind"], "choices": q["choices"],
+                        "r2_check": c.get("r2_check")})
+            if c.get("r2_check"):
+                ok = c["r2_check"]["dama_same_place"] == (c["kind"] == "main") and c["r2_check"]["riichi_can_rise"]
+                print(f"H{i} {c['id']}: 黙聴で着順が変わらない={c['r2_check']['dama_same_place']}、"
+                      f"立直で上がりうる={c['r2_check']['riichi_can_rise']}（{c['kind']} として"
+                      f"{'合っています' if ok else '合っていません。点差を見直してください'}）")
+        cv.save(args.out / f"bench-v1-hand-{pi // 8 + 1}.png")
+    (args.out / "key.json").write_text(json.dumps(key, ensure_ascii=False, indent=1), encoding="utf-8")
+    qp = args.out / "questions.jsonl"
+    qp.write_text("".join(json.dumps(c, ensure_ascii=False) + "\n" for c in chosen), encoding="utf-8")
+    with open(args.out / "answers.csv", "w", newline="", encoding="utf-8-sig") as f:
+        w = csv.writer(f)
+        w.writerow(["問", "第1候補（記号1つ）", "打ってよい手（記号をいくつでも。例: A,C）",
+                    "迷い（1 迷わない / 2 少し / 3 かなり）", "ほかの可能性（任意）"])
+        for k in key:
+            w.writerow([k["no"], "", "", "", ""])
+    sha = hashlib.sha256(qp.read_bytes()).hexdigest()
+    (args.out / "SHA256.txt").write_text(f"questions.jsonl {sha}\n", encoding="utf-8")
+    print(f"{len(chosen)} 問を {args.out} に書きました。questions.jsonl の SHA-256: {sha}")
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -365,8 +455,12 @@ def main(argv=None):
     s.add_argument("--tiles", type=Path, required=True)
     s.add_argument("--seed", type=int, default=0)
     s.add_argument("--out", type=Path, required=True)
+    h = sub.add_parser("custom")
+    h.add_argument("--spec", type=Path, required=True)
+    h.add_argument("--tiles", type=Path, required=True)
+    h.add_argument("--out", type=Path, required=True)
     args = ap.parse_args(argv)
-    mine(args) if args.cmd == "mine" else sheet(args)
+    {"mine": mine, "sheet": sheet, "custom": custom}[args.cmd](args)
 
 
 if __name__ == "__main__":

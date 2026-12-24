@@ -74,3 +74,11 @@ python research/chiitoitsu/bench.py mine --games-dir data\riichilab\games4p --si
 python research/chiitoitsu/bench.py sheet --candidates runs\chiitoitsu\bench-candidates.jsonl.gz --tiles %TILES% --out runs\chiitoitsu\bench-v1
 ```
 `bench-v1\SHA256.txt` の値を results.md に書いて v1 を固定します。足りない型は、Shijun さんが手で作る問で補います。
+
+### 手で作る問（Shijun さん）
+牌譜で足りない型（R2 は特に少ない見込み）は、1行に1問の JSON に書いて画像と用紙にします。
+書き方は `bench.py` の説明の「手で作る問」にあります。R2 は「黙聴の和了で着順が変わらず、立直なら上がりうるか」を
+点数から計算して表示するので、本問・対の点差が合っているかをその場で確かめられます。
+```
+python research/chiitoitsu/bench.py custom --spec <問の書き出し.jsonl> --tiles %TILES% --out runs\chiitoitsu\bench-v1-hand
+```
