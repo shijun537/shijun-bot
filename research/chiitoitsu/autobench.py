@@ -155,6 +155,8 @@ def mine_game(events, gid="", path=""):
         wait = chiitoi_wait(h13)
         if wait is None or k.round != "S4" or a == k.oya or not k.place or k.place[a] != 4:
             continue
+        if all_shanten(list(hand)) == -1:
+            continue                       # 14枚がもう和了形（ツモ和了を選べる）なら立直の問にならない（12/25 8:05 に足した）
         if not k.start.get("scores") or k.wall < 4:
             continue
         same, up, han, ends = r2_check_tops(k.start["scores"], a, k.oya, h13, wait, k.dora,
