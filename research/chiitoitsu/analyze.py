@@ -121,7 +121,8 @@ def check1(games, model):
                     "mass": paired(gs, f"{model}/a/mass", f"{model}/b/mass"),
                     "plain": paired(gs, f"{model}/a|plain", f"{model}/b|plain"),
                     "value": paired(gs, f"{model}/a|value", f"{model}/b|value")}
-    r = out["<"]["argmax"]
+    # 判定は plain の局面で行う（results.md 12/24 21:45。value の局面は人でも価値のある牌を残すために七対子へ寄る）
+    r = out["<"]["plain"]
     if r and r["a"] > 0 and r["ci"]:
         rel = (r["a"] - r["b"]) / r["a"]
         out["verdict"] = {"relative_drop": rel,
@@ -129,12 +130,15 @@ def check1(games, model):
     return out
 
 
-def check2(games, imit, selfplay):
+def check2(games, imit, selfplay, part="|plain"):
+    """part="|plain" が判定（plain の局面）。part="" は全体（参考）。"""
     gs = sub_table(games, "<")
-    rows = {"teacher": gs.ratio("teacher"), imit: gs.ratio(f"{imit}/a"), selfplay: gs.ratio(f"{selfplay}/a")}
-    d23 = paired(gs, f"{imit}/a", f"{selfplay}/a")
-    d12 = paired(gs, "teacher", f"{imit}/a")
-    d13 = paired(gs, "teacher", f"{selfplay}/a")
+    t = f"teacher{part}"
+    i, sp = f"{imit}/a{part}", f"{selfplay}/a{part}"
+    rows = {"teacher": gs.ratio(t), imit: gs.ratio(i), selfplay: gs.ratio(sp)}
+    d23 = paired(gs, i, sp)
+    d12 = paired(gs, t, i)
+    d13 = paired(gs, t, sp)
 
     def sig_up(d):
         return bool(d and d["ci"] and d["ci"][0] > 0)
@@ -227,6 +231,7 @@ def main(argv=None):
     res = {"sanity": sanity,
            "check1": {m: check1(games, m) for m in (args.imit, args.selfplay)},
            "check2": check2(games, args.imit, args.selfplay),
+           "check2_all_reference": check2(games, args.imit, args.selfplay, part=""),
            "curve": curve(sample, scores, (args.imit, args.selfplay))}
     args.out.write_text(json.dumps(res, ensure_ascii=False, indent=1), encoding="utf-8")
     print(json.dumps(res, ensure_ascii=False, indent=1)[:6000])

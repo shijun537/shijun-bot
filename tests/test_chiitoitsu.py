@@ -152,8 +152,9 @@ def test_positions_sample_analyze():
         analyze.main(["--sample", str(sp), "--scores", str(scp), "--imit", "e8", "--selfplay", "it",
                       "--out", str(out)])
         res = json.loads(out.read_text())
-    c2 = res["check2"]
+    c2 = res["check2_all_reference"]
     assert abs(c2["rates"]["teacher"] - c2["rates"]["e8"]) < 1e-9
+    assert abs(res["check2"]["rates"]["teacher"] - res["check2"]["rates"]["e8"]) < 1e-9
     if c2["rates"]["it"] > c2["rates"]["e8"]:
         assert c2["selfplay_minus_imit"]["diff"] > 0
     assert res["sanity"]["unchanged_but_differs"] == 0
@@ -261,8 +262,59 @@ def test_probe_and_delta_rewrite():
     print("チャンネルの突き合わせと (b′) の入れ替え: OK", {k: v for k, v in got.items()})
 
 
+def _brute_regular(counts):
+    """通常の手の向聴数の総当たり（面子・搭子・雀頭の取り方を全部試す）。8 − 2×面子 − 搭子 − 雀頭 の最小。"""
+    c = list(counts)
+    best = [8]
+
+    def rec(i, m, t, head):
+        while i < 34 and c[i] == 0:
+            i += 1
+        if i >= 34:
+            best[0] = min(best[0], 2 * (4 - m) - min(t, 4 - m) - head)
+            return
+        if c[i] >= 3:
+            c[i] -= 3; rec(i, m + 1, t, head); c[i] += 3              # noqa: E702
+        if i < 27 and i % 9 <= 6 and c[i + 1] and c[i + 2]:
+            for d in (0, 1, 2): c[i + d] -= 1                          # noqa: E701
+            rec(i, m + 1, t, head)
+            for d in (0, 1, 2): c[i + d] += 1                          # noqa: E701
+        if c[i] >= 2:
+            c[i] -= 2
+            if not head:
+                rec(i, m, t, 1)
+            rec(i, m, t + 1, head)
+            c[i] += 2
+        for d in (1, 2):
+            if i < 27 and i % 9 <= 8 - d and c[i + d]:
+                c[i] -= 1; c[i + d] -= 1; rec(i, m, t + 1, head); c[i] += 1; c[i + d] += 1   # noqa: E702
+        c[i] -= 1; rec(i, m, t, head); c[i] += 1                        # noqa: E702
+    rec(0, 0, 0, 0)
+    return best[0]
+
+
+def test_regular_shanten_bruteforce():
+    """通常の手だけの向聴数を総当たりと比べる（calculate_shanten との突き合わせは3つの形の最小しか確かめないため）。"""
+    rnd = random.Random(5)
+    for k in range(600):
+        size = 14 if k % 2 == 0 else 13
+        if k % 4 < 2:
+            tiles = rnd.sample(range(136), size)
+        else:
+            tiles = []
+            for kk in rnd.sample(range(34), 6)[:rnd.randint(3, 6)]:
+                tiles += [kk * 4, kk * 4 + 1]
+            tiles += rnd.sample([t for t in range(136) if t not in tiles], size - len(tiles))
+        cnt = [0] * 34
+        for t in tiles:
+            cnt[t // 4] += 1
+        assert _brute_regular(cnt) == routes.regular_shanten(cnt), cnt
+    print("通常の手の向聴数（総当たりと比べて）: OK")
+
+
 if __name__ == "__main__":
     test_shanten_forms()
+    test_regular_shanten_bruteforce()
     test_chiitoi_ukeire_bruteforce()
     test_lean_and_side()
     test_quantities_names()
