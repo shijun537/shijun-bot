@@ -162,6 +162,10 @@ class NoisyRulePlayer:
 
 
 def make_player(spec, device="cpu", seed=0):
+    if spec.startswith("guard:r2:"):
+        # R2 の決まりの層で包む（holojan/r2-guard-plan-20261225.md）。例: guard:r2:runs/hj-sp-R1-s0/checkpoints/it_01000.pt
+        from research.chiitoitsu.guard import GuardedAgent
+        return GuardedAgent(make_player(spec[len("guard:r2:"):], device, seed), name=spec)
     if spec.startswith("rule:"):
         return NoisyRulePlayer(float(spec[5:]), seed)
     from training.evaluate import make_player as base

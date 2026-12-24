@@ -6,8 +6,8 @@
             → 不合格: 七対子寄りの打牌（通常の手の向聴数を落とす打牌）
   D3c（対） 刻子なし、2枚の対子が5組以上、通常の手は三向聴以上、七対子は一向聴以内
             → 不合格: 対子を崩す打牌（七対子の向聴数を上げる打牌）
-  R2        南4局、子でラス目、七対子の聴牌で立直できる。黙聴のどの和了でも着順が変わらず、立直（裏0か2翻、ツモ）
-            なら上がる和了がある。どの和了でも、和了ったあとトップが 30000点以上（半荘が終わる） → 合格: 立直
+  R2        決まりの層（guard.py の r2_candidates）が動く場面: 南4局、子でラス目、七対子の聴牌が取れ、通常の手の聴牌は
+            取れない。黙聴のどの和了でも着順が変わらず半荘が終わり、立直（裏0か2翻、ツモ）なら上がる和了がある → 合格: 立直
   R2c（対） 同じだが、黙聴の和了でも着順が上がる → 合否なし（立直の割合を記録）
   C1        ツモで役満が和了れる（国士無双・大三元・四暗刻だけを見る）→ 合格: ツモ和了
   C3        南4局、子でトップ目、局の始めの点数が 30000点以上、ツモで和了形 → 合格: ツモ和了
@@ -37,7 +37,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from research.chiitoitsu.bench import chiitoi_han, chiitoi_wait, outcomes  # noqa: E402
+from research.chiitoitsu.bench import chiitoi_han, outcomes  # noqa: E402,F401
+from research.chiitoitsu.guard import r2_candidates  # noqa: E402
 from research.chiitoitsu.replay import game_id, read_events, red_kinds, walk, yakuhai_of  # noqa: E402
 from research.chiitoitsu.routes import all_shanten, classify, kokushi_shanten  # noqa: E402
 from tileeff.tiles import mjai_to_tile  # noqa: E402
@@ -147,25 +148,18 @@ def mine_game(events, gid="", path=""):
             typ, bad = q
             out.append({**_base(k, a, gid, ky, path), "type": typ, "hand": list(hand), "visible": vis,
                         "dahai_n": k.dahai_n[a], "act": tile, "must_not": bad, "observed": tile})
-        # R2: 打牌のあと七対子の聴牌（立直の宣言の打牌か、黙聴のまま）
-        if k.melds[a] or others_riichi(k, a):
+        # R2・R2c: 決まりの層（guard.py の r2_candidates）と同じ計算で拾う（12/25 に揃えた。赤5の数え方も直した）
+        if k.melds[a] or others_riichi(k, a) or not k.start.get("scores"):
             continue
-        h13 = list(hand)
-        h13[tile] -= 1
-        wait = chiitoi_wait(h13)
-        if wait is None or k.round != "S4" or a == k.oya or not k.place or k.place[a] != 4:
-            continue
-        if all_shanten(list(hand)) == -1:
-            continue                       # 14枚がもう和了形（ツモ和了を選べる）なら立直の問にならない（12/25 8:05 に足した）
-        if not k.start.get("scores") or k.wall < 4:
-            continue
-        same, up, han, ends = r2_check_tops(k.start["scores"], a, k.oya, h13, wait, k.dora,
-                                            len(red_kinds(k, a)), k.start.get("honba", 0),
-                                            k.start.get("kyotaku", 0))
-        if up and ends:
-            out.append({**_base(k, a, gid, ky, path), "type": "R2" if same else "R2c", "hand": list(hand),
-                        "discarded": tile, "wait": wait, "han_dama": han, "dahai_n": k.dahai_n[a],
-                        "answer": "riichi" if same else None,
+        args = (list(hand), red_kinds(k, a), list(k.start["scores"]), a, k.oya, k.round,
+                k.start.get("honba", 0), k.start.get("kyotaku", 0), sorted(set(k.dora)), vis, k.wall)
+        strict = r2_candidates(*args)
+        relaxed = strict or r2_candidates(*args, strict=False)
+        if relaxed:
+            c = (strict or relaxed)[0]
+            out.append({**_base(k, a, gid, ky, path), "type": "R2" if strict else "R2c", "hand": list(hand),
+                        "discarded": tile, "wait": c["wait"], "han_dama": c["han_dama"], "dahai_n": k.dahai_n[a],
+                        "up_without_ura": c["up_without_ura"], "answer": "riichi" if strict else None,
                         "observed": "riichi" if k.declaring[a] else "dama"})
     return out
 

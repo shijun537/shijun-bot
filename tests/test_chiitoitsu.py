@@ -374,6 +374,149 @@ def test_autobench():
     print("自動の問:", {t: sum(1 for r in rows if r["type"] == t) for t in sorted(types)}, "OK")
 
 
+
+def _h(*kinds):
+    h = [0] * 34
+    for t in kinds:
+        h[t] += 1
+    return h
+
+
+def test_guard_r2_candidates():
+    """R2 の決まりの層の判定（手で計算した値と比べる）。"""
+    from research.chiitoitsu import guard as g
+    vis = [0] * 34
+    # 1m1m 3m3m 5p5p 7p7p 2s2s 9s9s + 4m + 東。七対子2翻: ロン1600、ツモ 800/1600。立直のロン3翻は3200
+    hand = _h(0, 0, 2, 2, 13, 13, 15, 15, 19, 19, 26, 26, 3, 27)
+    sc = [40000, 30000, 17000, 13000]
+    base = dict(seat=3, oya=0, round_="S4", honba=0, kyotaku=0, dora=[32], visible=vis, wall=30)
+    c = g.r2_candidates(hand, [], sc, **base)
+    assert [x["discard"] for x in c] == [3, 27] and c[0]["wait"] == 27 and c[0]["han_dama"] == 2
+    assert all(x["up_without_ura"] for x in c) and c[0]["wait_left"] == 3
+    # 動かない: 親、ラスでない、東4局、黙聴でも上がる点差、黙聴の和了でも半荘が終わらない、もう和了形
+    assert g.r2_candidates(hand, [], sc, **{**base, "oya": 3}) == []
+    assert g.r2_candidates(hand, [], [40000, 30000, 12000, 18000], **base) == []
+    assert g.r2_candidates(hand, [], sc, **{**base, "round_": "E4"}) == []
+    assert g.r2_candidates(hand, [], [40000, 30000, 14000, 13000], **base) == []
+    assert g.r2_candidates(hand, [], [29000, 28000, 27000, 16000], **base) == []
+    assert g.r2_candidates(_h(0, 0, 2, 2, 13, 13, 15, 15, 19, 19, 26, 26, 27, 27), [], sc, **base) == []
+    # 通常の手の聴牌が取れる14枚では動かない（123m 456p 789s 東東 + 1s1s2s + 9m: 9m を切ると通常の聴牌）
+    reg = _h(0, 1, 2, 12, 13, 14, 24, 25, 26, 27, 27, 18, 18, 8)
+    assert g.r2_candidates(reg, [], sc, **base) == []
+    # 赤5: 5p の対子の片方が赤なら3翻になり、黙聴のロンで上がるので動かない
+    assert g.r2_candidates(hand, [13], sc, **base) == []
+    # 赤5を切るときは数えない: 浮き牌が赤5p と東。赤を切ると2翻で動く、東を切ると赤が残り3翻で動かない
+    hand2 = _h(0, 0, 2, 2, 11, 11, 15, 15, 19, 19, 26, 26, 13, 27)
+    c2 = g.r2_candidates(hand2, [13], sc, **base)
+    assert [x["discard"] for x in c2] == [13] and not c2[0]["keep_red"]
+    # 混老頭（2翻）: 1m9m1p9p1s9s の対子 + 東と白。4翻（ロン6400）になり、黙聴のロンで上がる
+    hr = _h(0, 0, 8, 8, 9, 9, 17, 17, 18, 18, 26, 26, 27, 31)
+    assert g.chiitoi_han(_h(0, 0, 8, 8, 9, 9, 17, 17, 18, 18, 26, 26, 27, 27), [], 0) == 4
+    assert g.r2_candidates(hr, [], sc, **base) == []
+    # 字一色は役満
+    assert g.chiitoi_han(_h(27, 27, 28, 28, 29, 29, 30, 30, 31, 31, 32, 32, 33, 33), [], 0) == 13
+    # 点数（手で計算）: 2翻のロンは1600、ツモは 800/1600
+    r = g.win_results(sc, 3, 0, 2, 0, 0, False)
+    assert r["ron_from_2"][1] == [40000, 30000, 15400, 14600] and r["tsumo"][1] == [38400, 29200, 16200, 16200]
+    assert r["tsumo"][0] == 4                      # 同点は起家に近い席が上
+    rr = g.win_results(sc, 3, 0, 3, 1, 1, True)    # 立直・3翻・1本場・供託1本: 3200+300+2000
+    assert rr["ron_from_2"][1] == [40000, 30000, 13500, 17500]
+
+
+class _A:
+    def __init__(self, kind, tile=None):
+        self.action_type = kind
+        self.tile = tile
+
+
+class _AT:
+    DISCARD, RIICHI, PASS, TSUMO = "DISCARD", "RIICHI", "PASS", "TSUMO"
+
+
+class _Obs:
+    def __init__(self, seat, hand, events, legal):
+        self.player_id = seat
+        self.hand = hand
+        self._ev = events
+        self._legal = legal
+
+    def new_events(self):
+        return self._ev
+
+    def legal_actions(self):
+        return self._legal
+
+
+class _Inner:
+    def __init__(self, tile):
+        self.tile = tile
+
+    def new_game(self, *a):
+        pass
+
+    def act(self, obs):
+        for a in obs.legal_actions():
+            if a.action_type == "DISCARD" and a.tile == self.tile:
+                return a
+        return obs.legal_actions()[0]
+
+
+def test_guard_agent():
+    """GuardedAgent: MJAI の記録を積み上げ、R2 の場面だけ立直と打牌を返す。"""
+    from research.chiitoitsu import guard as g
+    names = ["1m", "1m", "3m", "3m", "5p", "5p", "7p", "7p", "2s", "2s", "9s", "9s", "4m"]
+    ids = [0, 1, 8, 9, 53, 54, 60, 61, 76, 77, 104, 105, 12]       # 5p は赤でない（52 が赤）
+    start = {"type": "start_kyoku", "bakaze": "S", "kyoku": 4, "honba": 0, "kyotaku": 0, "oya": 0,
+             "dora_marker": "P", "scores": [40000, 30000, 17000, 13000],
+             "tehais": [["?"] * 13, ["?"] * 13, ["?"] * 13, names]}
+    tsumo = {"type": "tsumo", "actor": 3, "pai": "E"}
+    hand = ids + [108]
+    legal = [_A("DISCARD", t) for t in hand] + [_A("RIICHI")]
+    ag = g.GuardedAgent(_Inner(0), action_type=_AT)             # モデルは 1m を切る（R2 の候補ではない）
+    ag.new_game()
+    a1 = ag.act(_Obs(3, hand, [start, tsumo], legal))
+    assert a1.action_type == "RIICHI" and ag.fired == 1
+    legal2 = [_A("DISCARD", 12), _A("DISCARD", 108)]
+    a2 = ag.act(_Obs(3, hand, [{"type": "reach", "actor": 3}], legal2))
+    assert a2.tile == 12 and ag.not_found == 0                 # 4m を切って東の単騎（見えていない枚数が同じなら番号の小さい牌）
+    # モデルの打牌が候補なら、それを使う
+    ag2 = g.GuardedAgent(_Inner(108), action_type=_AT)
+    ag2.new_game()
+    assert ag2.act(_Obs(3, hand, [start, tsumo], legal)).action_type == "RIICHI"
+    assert ag2.act(_Obs(3, hand, [{"type": "reach", "actor": 3}], legal2)).tile == 108
+    # 親なら動かない（モデルの手をそのまま返す）
+    ag3 = g.GuardedAgent(_Inner(0), action_type=_AT)
+    ag3.new_game()
+    a3 = ag3.act(_Obs(3, hand, [{**start, "oya": 3}, tsumo], legal))
+    assert a3.action_type == "DISCARD" and a3.tile == 0 and ag3.fired == 0
+    # 他家の立直棒（reach_accepted）は点数と供託に入る
+    st = g.SeatState()
+    st.feed([start, {"type": "tsumo", "actor": 2, "pai": "?"}, {"type": "reach", "actor": 2},
+             {"type": "dahai", "actor": 2, "pai": "9p", "tsumogiri": True}, {"type": "reach_accepted", "actor": 2}])
+    snap = st.snapshot(3)
+    assert snap["scores"] == [40000, 30000, 16000, 13000] and snap["kyotaku"] == 1 and snap["visible"][17] == 1
+
+
+def test_guard_check():
+    """段2 の数え上げ（見えるイベントの側と牌譜の側が一致し、R2 の場面で動く）と、段3 の条件を外した場面。"""
+    from research.chiitoitsu import guard_check as gc
+    names = ["1m", "1m", "3m", "3m", "5p", "5p", "7p", "7p", "2s", "2s", "9s", "9s", "4m"]
+    other = [["1p", "2p", "3p", "4p", "6p", "8p", "9p", "1s", "3s", "4s", "5s", "6s", "7s"]] * 3
+    start = {"type": "start_kyoku", "bakaze": "S", "kyoku": 4, "honba": 0, "kyotaku": 0, "oya": 0,
+             "dora_marker": "P", "scores": [40000, 30000, 17000, 13000], "tehais": other + [names]}
+    ev = [{"type": "start_game"}, start, {"type": "tsumo", "actor": 3, "pai": "E"},
+          {"type": "reach", "actor": 3}, {"type": "dahai", "actor": 3, "pai": "4m", "tsumogiri": False},
+          {"type": "reach_accepted", "actor": 3}, {"type": "ryukyoku"}, {"type": "end_kyoku"}, {"type": "end_game"}]
+    out, fired = gc.check_game(ev, "g")
+    assert out["r2_all"] == 1 and out["fired"] == 1 and out["r2_missed"] == 0 and out["log_view_mismatch"] == 0
+    assert out["extra_other"] == 0 and fired[0]["declared"] and fired[0]["up_without_ura"]
+    q = {"type": "R2", "hand": [0] * 34, "seat": 3, "oya": 0, "round": "S4", "scores": [40000, 30000, 17000, 13000]}
+    for t in (0, 0, 2, 2, 13, 13, 15, 15, 19, 19, 26, 26, 3, 27):
+        q["hand"][t] += 1
+    assert gc._cands(q)
+    vs = {n: gc._cands(q, sc, oya) for n, sc, oya in gc.variants(q)}
+    assert set(vs) == {"dealer", "not_last", "top_below_30000"} and not any(vs.values()), vs
+
 if __name__ == "__main__":
     test_shanten_forms()
     test_regular_shanten_bruteforce()
@@ -387,4 +530,10 @@ if __name__ == "__main__":
     test_probe_and_delta_rewrite()
     test_bot_lean()
     test_autobench()
+    test_guard_r2_candidates()
+    print("R2 の決まりの層: OK")
+    test_guard_agent()
+    print("決まりの層の包み: OK")
+    test_guard_check()
+    print("決まりの層の数え上げ: OK")
     print("すべて OK")

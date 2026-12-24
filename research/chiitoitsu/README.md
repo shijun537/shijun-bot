@@ -81,3 +81,27 @@ python research/chiitoitsu/bench.py sheet --candidates runs\chiitoitsu\bench-can
 ```
 python research/chiitoitsu/bench.py custom --spec <問の書き出し.jsonl> --out runs\chiitoitsu\bench-v1-hand
 ```
+
+## R2 の決まりの層（holojan/r2-guard-plan-20261225.md）
+`guard.py` が決まりの層、`guard_check.py` が段2〜5 の集計、`guard_stage0.py` が段0（と段1 の riichienv の部分）。
+判定の計算（`r2_candidates`）は自動の問（`autobench.py` の R2・R2c）と同じ関数を使う。どれも学習はしない。
+
+```
+git fetch origin
+git checkout -B chiitoitsu-measure origin/chiitoitsu-measure
+:: 段0（数分）: 点数の関数の名前、赤5の番号、立直の手の形、包んだプレイヤーで4半荘
+python research/chiitoitsu/guard_stage0.py --games 4 --out runs\chiitoitsu\guard-stage0.json
+:: 自動の問を拾い直す（赤5の数え方を直した版。十数分）
+python research/chiitoitsu/autobench.py mine --games-dir data\riichilab\games4p --since 2026-12-21 --exclude runs\chiitoitsu\sample.jsonl.gz --out runs\chiitoitsu\autobench-v2.jsonl.gz --workers 8 > runs\chiitoitsu\autobench-v2-mine.txt
+python research/chiitoitsu/autobench.py score --questions runs\chiitoitsu\autobench-v2.jsonl.gz --model e8-imit=runs\hj-imit-n1221\best.pt --model it_01000=runs\hj-sp-R1-s0\checkpoints\it_01000.pt --out runs\chiitoitsu\autobench-v2-scores.json > runs\chiitoitsu\autobench-v2-score.txt
+:: 段2（十数分）: 牌譜の全部の判断に決まりを当てる
+python research/chiitoitsu/guard_check.py logs --games-dir data\riichilab\games4p --since 2026-12-21 --out runs\chiitoitsu\guard-logs.json > runs\chiitoitsu\guard-logs.txt
+:: 段3・4（数分）: 層が動いた数（測りの場面、自動の問の各型、条件を1つ外した場面）
+python research/chiitoitsu/guard_check.py sets --sample runs\chiitoitsu\sample.jsonl.gz --questions runs\chiitoitsu\autobench-v2.jsonl.gz --out runs\chiitoitsu\guard-sets.json > runs\chiitoitsu\guard-sets.txt
+```
+段5（打ち比べ、1時間ほど）は段0〜4 の結果を見てから:
+```
+set R2_GUARD_LOG=runs\chiitoitsu\guard-dup.log
+python -m training.duplicate --a guard:r2:runs\hj-sp-R1-s0\checkpoints\it_01000.pt --b runs\hj-sp-R1-s0\checkpoints\it_01000.pt --mode 2v2 --seeds 77 --ruleset holojan --out runs\chiitoitsu\guard-dup.json
+python research/chiitoitsu/guard_check.py duplog --log runs\chiitoitsu\guard-dup.log
+```
