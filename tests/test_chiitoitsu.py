@@ -312,6 +312,22 @@ def test_regular_shanten_bruteforce():
     print("通常の手の向聴数（総当たりと比べて）: OK")
 
 
+def test_bot_lean():
+    """七対子寄りの多い打ち手だけが外れ、外したあとの割合が下がること。"""
+    from research.chiitoitsu.bot_lean import decide
+    rnd = random.Random(0)
+    recs = []
+    for g in range(300):
+        for seat in range(4):
+            for _ in range(5):
+                p = 0.4 if seat == 0 else 0.1
+                recs.append({"g": f"g{g}", "file": f"f{g}", "seat": seat, "pairs": 4, "cmp": "<", "lean": [1],
+                             "lean_kind": "plain", "act": 1 if rnd.random() < p else 2})
+    res = decide(recs, lambda f, s: s, {0: 100, 1: 100, 2: 100, 3: 100})
+    assert res["excluded"] == [0] and res["rate_after"] < res["overall_rate"] and res["seats_kept_share"] == 0.75
+    print("打ち手ごとの七対子寄り: OK")
+
+
 if __name__ == "__main__":
     test_shanten_forms()
     test_regular_shanten_bruteforce()
@@ -323,4 +339,5 @@ if __name__ == "__main__":
     test_bench_mine_and_sheet()
     test_bench_custom_spec()
     test_probe_and_delta_rewrite()
+    test_bot_lean()
     print("すべて OK")

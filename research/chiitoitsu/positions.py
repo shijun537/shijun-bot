@@ -130,6 +130,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--games-dir", type=Path, required=True, help="tools/build_dataset.py の出力（<日付>/*.json.gz）")
     ap.add_argument("--since", default="2026-12-21", help="この日付（フォルダ名）以降だけ。e8-imit の学習に入っていない日")
+    ap.add_argument("--until", default="9999-99-99", help="この日付（フォルダ名）まで（その日を含む）")
     ap.add_argument("--players-json", type=Path, required=True, help="e8-imit の学習で書かれた players.json")
     ap.add_argument("--min-pairs", type=int, default=2)
     ap.add_argument("--limit-games", type=int, default=0, help="試しに読む半荘の数（0 = 全部）")
@@ -140,7 +141,7 @@ def main(argv=None):
     from training.players import load_games
     games = load_games(args.games_dir)
     bots = teacher_bots(args.players_json)
-    files = sorted(p for p in args.games_dir.glob("*/*.json.gz") if p.parent.name >= args.since)
+    files = sorted(p for p in args.games_dir.glob("*/*.json.gz") if args.since <= p.parent.name <= args.until)
     if args.limit_games:
         files = files[:args.limit_games]
     jobs = []
