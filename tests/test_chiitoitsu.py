@@ -221,6 +221,46 @@ def test_bench_custom_spec():
     print("手で作る問の読み込み: OK")
 
 
+def test_probe_and_delta_rewrite():
+    """作り物の入力で、チャンネルの突き合わせ（replace と delta）と (b′) の入れ替えを確かめる。"""
+    import numpy as np
+    from research.chiitoitsu.inputs import rewrite, value_of
+    from research.chiitoitsu.probe_channels import match_channels
+    rnd = random.Random(11)
+    recs = []
+    while len(recs) < 400:
+        rs, _ = positions_in_game(random_game(rnd, n_kyoku=1, pair_bias=0.85), {0, 1, 2, 3}, min_pairs=3)
+        recs += rs
+    recs = recs[:400]
+    qs = [quantities(r["hand"], r["visible"]) for r in recs]
+    differ = np.array([q["scalar"]["sh14_all"] != q["scalar"]["sh14_reg"] for q in qs])
+    X = np.zeros((len(qs), 5, 34), dtype=np.float32)
+    for i, q in enumerate(qs):
+        X[i, 0] = value_of(q, "sh14_all/8")
+        uk = np.array(value_of(q, "uk_best_all_vis/80"))
+        same = value_of(q, "uk_best_all_vis/80") == value_of(q, "uk_best_reg_vis/80")
+        X[i, 1] = uk + (0.5 / 80 if same and i % 3 == 0 else 0.0)     # 形に関係しない場面だけ、式がずれる
+        X[i, 2] = 0.25
+        X[i, 3] = value_of(q, "n_kinds/34")
+        X[i, 4] = value_of(q, "sh14_reg/8")
+    ok, channels, near = match_channels(X, qs, differ)
+    got = {r["ch"]: (r["quantity"], r["mode"]) for r in ok}
+    assert got.get(0) == ("sh14_all/8", "replace") or got.get(0, ("",))[0].endswith("_all/8"), got
+    assert got.get(1) == ("uk_best_all_vis/80", "delta"), got
+    assert 2 not in got and 3 not in got and 4 not in got, got
+    cmap = {"channels": ok}
+    for i in range(0, 400, 37):
+        y = rewrite(X[i], recs[i]["hand"], cmap, recs[i]["visible"])
+        q = qs[i]
+        assert np.allclose(y[0], value_of(q, got[0][0].replace("_all", "_reg")))
+        if value_of(q, "uk_best_all_vis/80") == value_of(q, "uk_best_reg_vis/80"):
+            assert np.allclose(y[1], X[i, 1])                       # 形で変わらない場面は触らない
+        else:
+            assert np.allclose(y[1], value_of(q, "uk_best_reg_vis/80"))
+        assert np.allclose(y[2:], X[i, 2:])
+    print("チャンネルの突き合わせと (b′) の入れ替え: OK", {k: v for k, v in got.items()})
+
+
 if __name__ == "__main__":
     test_shanten_forms()
     test_chiitoi_ukeire_bruteforce()
@@ -230,4 +270,5 @@ if __name__ == "__main__":
     test_bench_points_and_r2()
     test_bench_mine_and_sheet()
     test_bench_custom_spec()
+    test_probe_and_delta_rewrite()
     print("すべて OK")

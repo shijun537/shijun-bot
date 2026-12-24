@@ -88,8 +88,17 @@ def quantities(hand14, visible=None):
         out_s[f"n_incr_{form}"] = nk - len(keep)
         out_s[f"frac_keep_{form}"] = len(keep) / nk
         out_s[f"frac_incr_{form}"] = (nk - len(keep)) / nk
+        n_tiles = sum(hand14)                                  # 枚数で数える版（同じ牌が2枚なら2と数える）
+        nkt = sum(hand14[t] for t in keep)
+        out_s[f"n_keep_tiles_{form}"] = nkt
+        out_s[f"n_incr_tiles_{form}"] = n_tiles - nkt
+        out_s[f"frac_keep_tiles_{form}"] = nkt / n_tiles
+        out_s[f"frac_incr_tiles_{form}"] = (n_tiles - nkt) / n_tiles
         out_t[f"keep_{form}"] = [1.0 if t in per and per[t][0] == smin else 0.0 for t in range(N)]
         out_t[f"incr_{form}"] = [1.0 if t in per and per[t][0] > smin else 0.0 for t in range(N)]
+        out_t[f"keep_count_{form}"] = [float(hand14[t]) if t in per and per[t][0] == smin else 0.0 for t in range(N)]
+        out_t[f"incr_count_{form}"] = [float(hand14[t]) if t in per and per[t][0] > smin else 0.0 for t in range(N)]
+        out_t[f"sh_diff_{form}"] = [float(per[t][0] - smin) if t in per else 0.0 for t in range(N)]
         out_t[f"sh_after_{form}"] = [float(per[t][0]) if t in per else 0.0 for t in range(N)]
         out_t[f"uk_after_{form}"] = [float(per[t][1]) if t in per else 0.0 for t in range(N)]
         out_t[f"effective_{form}"] = _effective_mask(hand14, best, form)
@@ -146,5 +155,10 @@ def rewrite(x, hand14, channel_map, visible=None):
         reg = reg_version(row["quantity"])
         if reg is None:
             continue
-        y[row["ch"], :] = np.asarray(value_of(q, reg), dtype=np.float32)
+        new = np.asarray(value_of(q, reg), dtype=np.float32)
+        if row.get("mode", "replace") == "delta":
+            # 式が riichienv と全部の場面では合わないチャンネル: 「通常の手だけ − 3つの形の最小」の差だけを足す。
+            # 形で値が変わらない場面では何も変えず、形が違う場面（式が合うと確かめた場面）でだけ動く。
+            new = y[row["ch"], :] + new - np.asarray(value_of(q, row["quantity"]), dtype=np.float32)
+        y[row["ch"], :] = new
     return y

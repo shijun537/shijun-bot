@@ -34,6 +34,67 @@ def load_positions(path, n):
     return out
 
 
+def match_channels(X, qs, differ, min_match=0.995, min_cases=30):
+    """X: (n, 215, 34)、qs: 場面ごとの quantities()、differ: 向聴数が形で違う場面の印。
+
+    返り値: (入れ替えるチャンネル, 一致した全部, 一致しなかったチャンネル)
+    """
+    import numpy as np
+    names = [nm for nm, _ in candidates(qs[0])]
+    C = np.array([[v for _, v in candidates(q)] for q in qs], dtype=np.float32)   # (n, 候補, 34)
+    # 候補ごとの「形で値が変わる場面」: _all の量は、同じ量の _reg と値が違う場面。ほかの量は向聴数が違う場面
+    D = np.zeros((len(names), len(qs)), dtype=bool)
+    for j, nm in enumerate(names):
+        if "_all" in nm and nm.replace("_all", "_reg") in names:
+            k = names.index(nm.replace("_all", "_reg"))
+            D[j] = np.any(np.abs(C[:, j, :] - C[:, k, :]) > 1e-6, axis=1)
+        else:
+            D[j] = differ
+    print("候補ごとの、形で値が変わる場面の数（例）:",
+          {nm: int(D[j].sum()) for j, nm in enumerate(names) if nm in ("sh14_all/8", "uk_best_all/80",
+                                                                        "uk_best_all_vis/80", "kinds_best_all/34")})
+    channels, near = [], []
+    for ch in range(X.shape[1]):
+        xc = X[:, ch, :]
+        if np.all(xc == xc[:1]):          # どの場面でも同じ値のチャンネルは量ではない
+            continue
+        hit = np.all(np.abs(C - xc[:, None, :]) < 1e-4, axis=2)     # (n, 候補)
+        rate = hit.mean(0)
+        rate_d = np.array([hit[D[j], j].mean() if D[j].any() else np.nan for j in range(len(names))])
+        # 形が違う場面での一致を先に見る（形に関係しない量どうしの取り違えを避ける）。並べば全体の一致で決める
+        score = np.where(D.sum(1) >= min_cases, np.nan_to_num(rate_d), 0.0) + rate * 1e-3
+        j = int(np.argmax(score))
+        near.append({"ch": ch, "best": names[j], "match": round(float(rate[j]), 4),
+                     "match_when_forms_differ": None if np.isnan(rate_d[j]) else round(float(rate_d[j]), 4),
+                     "differs_when_forms_differ": bool(differ.any() and not np.allclose(
+                         xc[differ].mean(0), xc[~differ].mean(0), atol=1e-3)) if (~differ).any() else None})
+        if rate[j] < min_match:
+            continue
+        row = {"ch": ch, "quantity": names[j], "match": round(float(rate[j]), 5),
+               "match_when_forms_differ": None if np.isnan(rate_d[j]) else round(float(rate_d[j]), 5)}
+        if "_all" in names[j]:
+            k = names.index(names[j].replace("_all", "_reg"))
+            row["reg_match_when_forms_differ"] = None if np.isnan(rate_d[k]) else round(float(rate_d[k]), 5)
+        channels.append(row)
+    for row in channels:
+        print(row)
+    print("一致しなかったチャンネル（値が場面で変わるもの。いちばん近い候補と一致の割合）:")
+    for row in near:
+        if row["match"] < min_match:
+            print(" ", row)
+    # 入れ替えるチャンネル: 「3つの形の最小」の量で、形が違う場面で min_match 以上合うもの。
+    # 全体でも合えば値をそのまま入れ替え（replace）、全体では合わなければ形の差だけを足す（delta）。
+    for r in near:
+        if (r["match"] < min_match and "_all" in r["best"]
+                and (r["match_when_forms_differ"] or 0) >= min_match):
+            channels.append({"ch": r["ch"], "quantity": r["best"], "match": r["match"],
+                             "match_when_forms_differ": r["match_when_forms_differ"]})
+    for r in channels:
+        r["mode"] = "replace" if r["match"] >= min_match else "delta"
+    ok = [r for r in channels if "_all" in r["quantity"] and (r["match_when_forms_differ"] or 0) >= min_match]
+    return ok, channels, near
+
+
 def main(argv=None):
     import numpy as np
     from training.model import features
@@ -65,42 +126,15 @@ def main(argv=None):
     print(f"場面 {len(xs)} 件（引き当てられなかった {missing} 件）。通常の手と最小の向聴数が違う場面 {sum(differ)} 件")
     X = np.stack(xs)                      # (n, 215, 34)
     differ = np.array(differ)
-    names = [nm for nm, _ in candidates(qs[0])]
-    C = np.array([[v for _, v in candidates(q)] for q in qs], dtype=np.float32)   # (n, 候補, 34)
-    channels, near = [], []
-    for ch in range(X.shape[1]):
-        xc = X[:, ch, :]
-        if np.all(xc == xc[:1]):          # どの場面でも同じ値のチャンネルは量ではない
-            continue
-        hit = np.all(np.abs(C - xc[:, None, :]) < 1e-4, axis=2)     # (n, 候補)
-        rate = hit.mean(0)
-        rate_d = hit[differ].mean(0) if differ.any() else np.full(len(names), np.nan)
-        j = int(np.argmax(rate + np.nan_to_num(rate_d) * 1e-3))
-        near.append({"ch": ch, "best": names[j], "match": round(float(rate[j]), 4),
-                     "match_when_forms_differ": None if np.isnan(rate_d[j]) else round(float(rate_d[j]), 4),
-                     "differs_when_forms_differ": bool(differ.any() and not np.allclose(
-                         xc[differ].mean(0), xc[~differ].mean(0), atol=1e-3)) if (~differ).any() else None})
-        if rate[j] < args.min_match:
-            continue
-        row = {"ch": ch, "quantity": names[j], "match": round(float(rate[j]), 5),
-               "match_when_forms_differ": None if np.isnan(rate_d[j]) else round(float(rate_d[j]), 5)}
-        if "_all" in names[j]:
-            k = names.index(names[j].replace("_all", "_reg"))
-            row["reg_match_when_forms_differ"] = None if np.isnan(rate_d[k]) else round(float(rate_d[k]), 5)
-        channels.append(row)
-    for row in channels:
-        print(row)
-    print("一致しなかったチャンネル（値が場面で変わるもの。いちばん近い候補と一致の割合）:")
-    for row in near:
-        if row["match"] < args.min_match:
-            print(" ", row)
-    ok = [r for r in channels if "_all" in r["quantity"] and (r["match_when_forms_differ"] or 0) >= args.min_match]
+    ok, channels, near = match_channels(X, qs, differ, args.min_match)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps({"positions": len(xs), "forms_differ": int(differ.sum()),
                                     "channels": ok, "all_matched": channels,
                                     "unmatched": [r for r in near if r["match"] < args.min_match]}, ensure_ascii=False, indent=1),
                         encoding="utf-8")
-    print(f"(b′) で入れ替えるチャンネル {len(ok)} 個を {args.out} に書きました。")
+    print(f"(b′) で入れ替えるチャンネル {len(ok)} 個を {args.out} に書きました:")
+    for r in ok:
+        print(f"  ch{r['ch']} {r['quantity']}（{r['mode']}、全体の一致 {r['match']}、形が違う場面 {r['match_when_forms_differ']}）")
     if not ok:
         print("向聴数の最小の値に当たるチャンネルが見つかりませんでした。段2 に進まず、結果を報告してください。")
 
