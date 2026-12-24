@@ -51,8 +51,17 @@ def match_channels(X, qs, differ, min_match=0.995, min_cases=30):
         else:
             D[j] = differ
     print("候補ごとの、形で値が変わる場面の数（例）:",
-          {nm: int(D[j].sum()) for j, nm in enumerate(names) if nm in ("sh14_all/8", "uk_best_all/80",
-                                                                        "uk_best_all_vis/80", "kinds_best_all/34")})
+          {nm: int(D[j].sum()) for j, nm in enumerate(names) if nm.startswith(("sh14_all/8", "uk_best_all", "kinds_best_all/34"))
+           and nm.endswith(("/8", "/80", "/34"))})
+    for ch in (80,):
+        if ch < X.shape[1]:
+            xc = X[:, ch, :]
+            rows = []
+            for j, nm in enumerate(names):
+                if nm.startswith("uk_best_all") and nm.endswith("/80"):
+                    hit = np.all(np.abs(C[:, j, :] - xc) < 1e-4, axis=1)
+                    rows.append((nm, round(float(hit.mean()), 4), round(float(hit[D[j]].mean()), 4) if D[j].any() else None))
+            print(f"ch{ch} と受け入れの候補（全体の一致, 形で値が変わる場面の一致）:", rows)
     channels, near = [], []
     for ch in range(X.shape[1]):
         xc = X[:, ch, :]
@@ -119,7 +128,7 @@ def main(argv=None):
                 missing += 1
                 continue
             x, _ = features(hit[0])
-            q = quantities(r["hand"], r.get("visible"))
+            q = quantities(r["hand"], r.get("visible"), r.get("dora"))
             xs.append(np.array(x, copy=True))
             qs.append(q)
             differ.append(q["scalar"]["sh14_all"] != q["scalar"]["sh14_reg"])

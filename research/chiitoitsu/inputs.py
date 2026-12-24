@@ -41,28 +41,50 @@ def _ukeire(h13, form, minus_discard=None, visible=None):
     return total, kinds
 
 
-def quantities(hand14, visible=None):
+def marker_of(dora):
+    """ドラの牌からドラ表示牌を出す（dora_of の逆）。"""
+    if dora < 27:
+        base = dora - dora % 9
+        return base + (dora % 9 - 1) % 9
+    if dora < 31:
+        return 27 + (dora - 27 - 1) % 4
+    return 31 + (dora - 31 - 1) % 3
+
+
+def quantities(hand14, visible=None, dora=None):
     """14枚（副露なし）の手から、入力に入っていそうな量を形ごとに出す。
 
     visible（河・副露・ドラ表示牌の枚数34個）を渡すと、見えている牌を引いた受け入れも「_vis」付きの名前で足す。
+    数え方の違いを見分けるため、次の版も足す（段2.5 の v4、12/24 22:05）:
+      _visnd  打った牌を見えている牌に足さない
+      _visnm  ドラ表示牌を見えている牌に数えない（dora を渡したときだけ）
+      _visnmnd 両方
     返り値: {"scalar": {名前: 値}, "tile": {名前: [34個]}}
     """
     out_s, out_t = {}, {}
     if visible is not None:
         vis = [max(0, min(v, 4 - h)) for v, h in zip(visible, hand14)]
+        variants = [("_vis", vis, True), ("_visnd", vis, False)]
+        if dora:
+            nm = list(vis)
+            for d in dora:
+                m = marker_of(d)
+                nm[m] = max(0, nm[m] - 1)
+            variants += [("_visnm", nm, True), ("_visnmnd", nm, False)]
         for form in ("all", "reg"):
-            per = {}
-            for t in range(N):
-                if hand14[t] == 0:
-                    continue
-                h13 = list(hand14)
-                h13[t] -= 1
-                per[t] = (_sh(h13, form),) + _ukeire(h13, form, minus_discard=t, visible=vis)
-            smin = min(v[0] for v in per.values())
-            keep = [t for t, v in per.items() if v[0] == smin]
-            out_s[f"uk_best_{form}_vis"] = max(per[t][1] for t in keep)
-            out_s[f"kinds_best_{form}_vis"] = max(per[t][2] for t in keep)
-            out_t[f"uk_after_{form}_vis"] = [float(per[t][1]) if t in per else 0.0 for t in range(N)]
+            for suffix, vv, minus in variants:
+                per = {}
+                for t in range(N):
+                    if hand14[t] == 0:
+                        continue
+                    h13 = list(hand14)
+                    h13[t] -= 1
+                    per[t] = (_sh(h13, form),) + _ukeire(h13, form, minus_discard=t if minus else None, visible=vv)
+                smin = min(v[0] for v in per.values())
+                keep = [t for t, v in per.items() if v[0] == smin]
+                out_s[f"uk_best_{form}{suffix}"] = max(per[t][1] for t in keep)
+                out_s[f"kinds_best_{form}{suffix}"] = max(per[t][2] for t in keep)
+                out_t[f"uk_after_{form}{suffix}"] = [float(per[t][1]) if t in per else 0.0 for t in range(N)]
     for form in ("all", "reg"):
         sh14 = _sh(hand14, form)
         per = {}
@@ -146,10 +168,10 @@ def value_of(q, name):
     return [x / d for x in q["tile"][base]]
 
 
-def rewrite(x, hand14, channel_map, visible=None):
+def rewrite(x, hand14, channel_map, visible=None, dora=None):
     """x（215×34 の numpy 配列）の写しで、地図の _all の量のチャンネルを _reg の値に入れ替えたものを返す。"""
     import numpy as np
-    q = quantities(hand14, visible if any("_vis" in r["quantity"] for r in channel_map["channels"]) else None)
+    q = quantities(hand14, visible if any("_vis" in r["quantity"] for r in channel_map["channels"]) else None, dora)
     y = np.array(x, dtype=np.float32, copy=True)
     for row in channel_map["channels"]:
         reg = reg_version(row["quantity"])
