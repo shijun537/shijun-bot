@@ -84,8 +84,11 @@ def place_of(scores, seat):
     return order.index(seat) + 1
 
 
-def outcomes(scores, seat, oya, han, honba, kyotaku, riichi):
-    """子が和了ったときの最終の着順を、和了の形ごとに返す: {"ron_from_<席>" / "tsumo": 着順}。"""
+def outcomes(scores, seat, oya, han, honba, kyotaku, riichi, tops=None):
+    """子が和了ったときの最終の着順を、和了の形ごとに返す: {"ron_from_<席>" / "tsumo": 着順}。
+
+    tops に list を渡すと、和了の形ごとの「和了ったあとのトップの点数」を足していく（半荘が終わるかの確かめ用）。
+    """
     out = {}
     sc0 = list(scores)
     if riichi:
@@ -99,6 +102,8 @@ def outcomes(scores, seat, oya, han, honba, kyotaku, riichi):
         sc[seat] += ron + 300 * honba + pot
         sc[src] -= ron + 300 * honba
         out[f"ron_from_{src}"] = place_of(sc, seat)
+        if tops is not None:
+            tops.append(max(sc))
     _, (ko, oy) = ko_value(han + 1)          # 門前ツモ
     sc = list(sc0)
     for s in range(4):
@@ -109,6 +114,8 @@ def outcomes(scores, seat, oya, han, honba, kyotaku, riichi):
         sc[seat] += pay
     sc[seat] += pot
     out["tsumo"] = place_of(sc, seat)
+    if tops is not None:
+        tops.append(max(sc))
     return out
 
 

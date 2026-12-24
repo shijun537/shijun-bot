@@ -328,6 +328,52 @@ def test_bot_lean():
     print("打ち手ごとの七対子寄り: OK")
 
 
+def test_autobench():
+    """自動の問: D3 の条件、役満の見分け、R2 の半荘が終わるかの確かめ、牌譜からの拾い出し。"""
+    from research.chiitoitsu import autobench
+    from research.chiitoitsu.replay import walk
+
+    class K:
+        pass
+    k = K()
+    k.melds, k.open_melds, k.riichi, k.declaring = [0] * 4, [False] * 4, [False] * 4, [False] * 4
+    k.dora, k.bakaze, k.jikaze, k.reds = [], 27, [27, 28, 29, 30], [[0] * 34 for _ in range(4)]
+    k.meld_tiles = [[] for _ in range(4)]
+    h = parse_hand("12377m45699p22s88s")          # 面子2つ＋対子4組（ドラ・役牌の対子なし）
+    q = autobench.d3_question(k, 0, h, 0, [0] * 34)
+    assert q and q[0] == "D3" and set(q[1]) == {0, 1, 2, 12, 13, 14}, q
+    h_yak = parse_hand("12377m45699p22s55z")      # 白の対子 → 打点の理由があるので D3 にしない
+    assert autobench.d3_question(k, 0, h_yak, 0, [0] * 34) is None
+    dead = [0] * 34
+    dead[6] = 2                                   # 7m が場に2枚 → 死に対子
+    assert autobench.d3_question(k, 0, h, 0, dead) is None
+    h5 = parse_hand("1144m2299p77s1z3s5s9s")      # 対子5組、通常の手は遠い
+    q5 = autobench.d3_question(k, 0, h5, 0, [0] * 34)
+    assert q5 and q5[0] == "D3c" and set(q5[1]) <= {0, 3, 10, 17, 24}, q5
+    assert autobench.yakuman_tsumo(k, 0, parse_hand("19m19p19s12345677z")) == "kokushi"
+    assert autobench.yakuman_tsumo(k, 0, parse_hand("555666777z123m11p")) == "daisangen"
+    assert autobench.yakuman_tsumo(k, 0, parse_hand("111333m555p777s99s")) == "suuankou"
+    same, up, han, ends = autobench.r2_check_tops([40000, 30000, 18000, 11000], 3, 0,
+                                                  parse_hand("1144m2299p77s66z3s"), 20, [], 0, 0, 0)
+    assert same and up and ends
+    *_, ends2 = autobench.r2_check_tops([26000, 25000, 25000, 24000], 3, 0,
+                                        parse_hand("1144m2299p77s66z3s"), 20, [], 0, 0, 0)
+    assert not ends2                              # 誰も 30000 に届かない → 西入があるので問にしない
+    rnd = random.Random(21)
+    rows = []
+    for gi in range(120):
+        rows += autobench.mine_game(random_game(rnd, pair_bias=0.85), f"g{gi}", "x")
+    types = {r["type"] for r in rows}
+    assert "D3c" in types or "D3" in types, types
+    for r in rows:
+        r["id"] = f"{r['type']}:{r['g']}:{r['ky']}:{r['seat']}:{r['turn']}"
+        if r["type"] in ("D3", "D3c"):
+            assert r["must_not"] and r["act"] in range(34)
+    chosen = autobench.select(rows, per_type=5)
+    assert all(sum(1 for c in chosen if c["type"] == t) <= 5 for t in types)
+    print("自動の問:", {t: sum(1 for r in rows if r["type"] == t) for t in sorted(types)}, "OK")
+
+
 if __name__ == "__main__":
     test_shanten_forms()
     test_regular_shanten_bruteforce()
@@ -340,4 +386,5 @@ if __name__ == "__main__":
     test_bench_custom_spec()
     test_probe_and_delta_rewrite()
     test_bot_lean()
+    test_autobench()
     print("すべて OK")
