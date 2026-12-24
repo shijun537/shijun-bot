@@ -76,6 +76,9 @@ class Canvas:
             self.d.text((x, self.y + 4), label, font=f, fill=(90, 90, 110))
             x += 150
         h = 0
+        if not tiles:                      # 河がまだ無い席も、行の高さを取って「なし」と書く
+            h = self.tile(0, small=True).height
+            self.d.text((x, self.y + 4), "なし", font=f, fill=(150, 150, 160))
         for i, t in enumerate(tiles):
             im = self.tile(t, small)
             if x + im.width > self.W - self.M:
