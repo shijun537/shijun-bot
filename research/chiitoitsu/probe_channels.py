@@ -58,7 +58,7 @@ def main(argv=None):
                 missing += 1
                 continue
             x, _ = features(hit[0])
-            q = quantities(r["hand"])
+            q = quantities(r["hand"], r.get("visible"))
             xs.append(np.array(x, copy=True))
             qs.append(q)
             differ.append(q["scalar"]["sh14_all"] != q["scalar"]["sh14_reg"])
@@ -67,7 +67,7 @@ def main(argv=None):
     differ = np.array(differ)
     names = [nm for nm, _ in candidates(qs[0])]
     C = np.array([[v for _, v in candidates(q)] for q in qs], dtype=np.float32)   # (n, 候補, 34)
-    channels = []
+    channels, near = [], []
     for ch in range(X.shape[1]):
         xc = X[:, ch, :]
         if np.all(xc == xc[:1]):          # どの場面でも同じ値のチャンネルは量ではない
@@ -76,6 +76,10 @@ def main(argv=None):
         rate = hit.mean(0)
         rate_d = hit[differ].mean(0) if differ.any() else np.full(len(names), np.nan)
         j = int(np.argmax(rate + np.nan_to_num(rate_d) * 1e-3))
+        near.append({"ch": ch, "best": names[j], "match": round(float(rate[j]), 4),
+                     "match_when_forms_differ": None if np.isnan(rate_d[j]) else round(float(rate_d[j]), 4),
+                     "differs_when_forms_differ": bool(differ.any() and not np.allclose(
+                         xc[differ].mean(0), xc[~differ].mean(0), atol=1e-3)) if (~differ).any() else None})
         if rate[j] < args.min_match:
             continue
         row = {"ch": ch, "quantity": names[j], "match": round(float(rate[j]), 5),
@@ -86,10 +90,15 @@ def main(argv=None):
         channels.append(row)
     for row in channels:
         print(row)
+    print("一致しなかったチャンネル（値が場面で変わるもの。いちばん近い候補と一致の割合）:")
+    for row in near:
+        if row["match"] < args.min_match:
+            print(" ", row)
     ok = [r for r in channels if "_all" in r["quantity"] and (r["match_when_forms_differ"] or 0) >= args.min_match]
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps({"positions": len(xs), "forms_differ": int(differ.sum()),
-                                    "channels": ok, "all_matched": channels}, ensure_ascii=False, indent=1),
+                                    "channels": ok, "all_matched": channels,
+                                    "unmatched": [r for r in near if r["match"] < args.min_match]}, ensure_ascii=False, indent=1),
                         encoding="utf-8")
     print(f"(b′) で入れ替えるチャンネル {len(ok)} 個を {args.out} に書きました。")
     if not ok:

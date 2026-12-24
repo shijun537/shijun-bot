@@ -76,7 +76,7 @@ def main(argv=None):
                 x, m = features(obs)
                 variants = [("a", np.array(x, copy=True))]
                 if cmap is not None and r["set"] == "lean":
-                    xb = rewrite(x, r["hand"], cmap)
+                    xb = rewrite(x, r["hand"], cmap, r.get("visible"))
                     variants.append(("b", xb))
                 changed = bool(len(variants) > 1 and not np.array_equal(variants[0][1], variants[1][1]))
                 for name, model in models.items():

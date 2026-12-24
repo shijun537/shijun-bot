@@ -25,12 +25,12 @@ def _sh(counts, form):
     return all_shanten(counts) if form == "all" else regular_shanten(counts)
 
 
-def _ukeire(h13, form, minus_discard=None):
-    """13枚の手で、引くと向聴数が下がる牌の (理論の残り枚数の合計, 種類数)。"""
+def _ukeire(h13, form, minus_discard=None, visible=None):
+    """13枚の手で、引くと向聴数が下がる牌の (残り枚数の合計, 種類数)。visible を渡すと見えている牌も引く。"""
     base = _sh(h13, form)
     total = kinds = 0
     for t in range(N):
-        left = 4 - h13[t] - (1 if t == minus_discard else 0)
+        left = 4 - h13[t] - (1 if t == minus_discard else 0) - (visible[t] if visible else 0)
         if left <= 0:
             continue
         h13[t] += 1
@@ -41,12 +41,28 @@ def _ukeire(h13, form, minus_discard=None):
     return total, kinds
 
 
-def quantities(hand14):
+def quantities(hand14, visible=None):
     """14枚（副露なし）の手から、入力に入っていそうな量を形ごとに出す。
 
+    visible（河・副露・ドラ表示牌の枚数34個）を渡すと、見えている牌を引いた受け入れも「_vis」付きの名前で足す。
     返り値: {"scalar": {名前: 値}, "tile": {名前: [34個]}}
     """
     out_s, out_t = {}, {}
+    if visible is not None:
+        vis = [max(0, min(v, 4 - h)) for v, h in zip(visible, hand14)]
+        for form in ("all", "reg"):
+            per = {}
+            for t in range(N):
+                if hand14[t] == 0:
+                    continue
+                h13 = list(hand14)
+                h13[t] -= 1
+                per[t] = (_sh(h13, form),) + _ukeire(h13, form, minus_discard=t, visible=vis)
+            smin = min(v[0] for v in per.values())
+            keep = [t for t, v in per.items() if v[0] == smin]
+            out_s[f"uk_best_{form}_vis"] = max(per[t][1] for t in keep)
+            out_s[f"kinds_best_{form}_vis"] = max(per[t][2] for t in keep)
+            out_t[f"uk_after_{form}_vis"] = [float(per[t][1]) if t in per else 0.0 for t in range(N)]
     for form in ("all", "reg"):
         sh14 = _sh(hand14, form)
         per = {}
@@ -121,10 +137,10 @@ def value_of(q, name):
     return [x / d for x in q["tile"][base]]
 
 
-def rewrite(x, hand14, channel_map):
+def rewrite(x, hand14, channel_map, visible=None):
     """x（215×34 の numpy 配列）の写しで、地図の _all の量のチャンネルを _reg の値に入れ替えたものを返す。"""
     import numpy as np
-    q = quantities(hand14)
+    q = quantities(hand14, visible if any("_vis" in r["quantity"] for r in channel_map["channels"]) else None)
     y = np.array(x, dtype=np.float32, copy=True)
     for row in channel_map["channels"]:
         reg = reg_version(row["quantity"])
