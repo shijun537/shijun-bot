@@ -60,7 +60,7 @@ python tools/bot_history.py --bot-id 918 --versions docs/model_versions.csv   # 
 - `tileeff/`: 牌効率の計算（向聴数・受け入れ枚数・2手先の受け入れ）
 - `tools/`: 牌譜の取得と変換、成績の集計、pxr の重みの取得、Windows のタスク登録、切り上げ満貫の riichienv を作る
 - `patches/`: riichienv に当てる切り上げ満貫の差分（ホロじゃん用）
-- `bot.py`・`pxr_agent.py`: ランク戦のボット
+- `bot.py`・`pxr_agent.py`・`model_agent.py`: ランク戦のボット（`model_agent.py` は自前のモデルで打つ部分。[docs/MODEL_BOT.md](docs/MODEL_BOT.md)）
 - `tests/`: テストと、ボットを試す模擬サーバー
 - `docs/`: 学習の手順（TRAINING.md）、自己対戦（SELFPLAY.md）、同じ牌山での打ち比べ（DUPLICATE.md）、ボットの動かし方（BOT.md）、ホロじゃんルールでの自己対戦（HOLOJAN.md）とモデルの育て方（HOLOJAN_TRAINING.md）、使ったモデルの記録（model_versions.csv）
 
