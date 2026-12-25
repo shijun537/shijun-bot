@@ -235,6 +235,33 @@ def test_dry_run_like_pc():
     print(f"PC と同じ形の乾いた走り（{n} 局面、字牌の危険度の文 {honors}、点数の行 {south}）: M1 0件 OK")
 
 
+def test_m4_sheet():
+    """run の出力と同じ形の作り物から、M4 の用紙ができる（迷う印の有る無し5局面ずつ。loops.md の決まり4）。"""
+    rnd = random.Random(21)
+    rows, outs = [], []
+    for i in range(12):
+        for r in positions_in_game(riichi_game(rnd, south=i % 2 == 1), "x", f"g{i}")[::9]:
+            pos = validate(r["position"])
+            facts = facts_for(pos)
+            main, sub = fake_ranked(facts, rnd), fake_ranked(facts, rnd)
+            conf = assess(pos, facts, main, sub, 0.5)
+            text, meta = render(pos, facts, main, advise.softmax_of(main), conf, "it_01000", None)
+            rows.append(r)
+            outs.append({"id": f"{r['g']}:{r['ky']}:{r['seat']}:{r['dahai_n']}", "conf": conf, "text": text})
+    assert sum(o["conf"]["hesitate"] for o in outs) >= 5 and sum(not o["conf"]["hesitate"] for o in outs) >= 5
+    with tempfile.TemporaryDirectory() as d:
+        d = Path(d)
+        advise._write_jsonl(d / "test.jsonl.gz", rows)
+        advise._write_jsonl(d / "test-out.jsonl.gz", outs)
+        advise.main(["m4", "--outputs", str(d / "test-out.jsonl.gz"), "--positions", str(d / "test.jsonl.gz"),
+                     "--out", str(d / "m4-sheet.md")])
+        md = (d / "m4-sheet.md").read_text(encoding="utf-8")
+        key = json.loads((d / "m4-sheet-key.json").read_text(encoding="utf-8"))
+        assert md.count("\n## ") == 10 and md.count("- 問1: A / B / C") == 10 and "- 手牌: " in md
+        assert sum(k["hesitate"] for k in key) == 5 and len(key) == 10
+    print("M4 の用紙: OK")
+
+
 def test_candidates_keep_user():
     ranked = [(i, 10 - i) for i in range(8)]
     probs = {i: 0.01 for i in range(8)}
@@ -277,6 +304,7 @@ if __name__ == "__main__":
     test_render_and_check_on_games()
     test_render_under_riichi()
     test_dry_run_like_pc()
+    test_m4_sheet()
     test_candidates_keep_user()
     test_pick_splits_by_game()
     print("すべて OK")

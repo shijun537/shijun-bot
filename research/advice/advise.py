@@ -16,6 +16,10 @@
 
   M0（前後の比べ）: ベンチマーク A v1 の打牌の問（D3・D3c）で、相談の1位が autobench の argmax と同じか
     python research/advice/advise.py m0 --questions runs/chiitoitsu/autobench-v1.jsonl.gz --main it_01000=... --sub e8-imit=...
+
+  M4 の用紙（riichienv も torch も要らない）: 試験の組の出力から10局面を選び、確かめの用紙を作る
+    python research/advice/advise.py m4 --outputs runs/advice/test-out.jsonl.gz --positions runs/advice/test.jsonl.gz \\
+        --out runs/advice/m4-sheet.md
 """
 
 from __future__ import annotations
@@ -281,6 +285,68 @@ def m0(args):
         raise SystemExit(f"M0: 相談の1位が autobench の argmax と違う問があります（{diffs[:10]}）。止めます。")
 
 
+def hand_text(pos):
+    from research.advice.facts import name
+    tiles = [name(t) for t in range(34) for _ in range(pos["hand"][t])]
+    rid = {4: "5萬", 13: "5筒", 22: "5索"}
+    reds = "、赤: " + "・".join(rid[r] for r in pos["reds"]) if pos["reds"] else ""
+    return " ".join(tiles) + reds
+
+
+def board_text(pos):
+    from research.advice.facts import SEAT_JA, name
+    rnd = {"E": "東", "S": "南", "W": "西"}.get(pos["round"][0], pos["round"][0]) + pos["round"][1:] + "局"
+    lines = [f"- 局: {rnd}、{pos['turn']}巡目、親は{'自分' if pos['oya'] == pos['seat'] else SEAT_JA[(pos['oya'] - pos['seat']) % 4]}",
+             f"- 点数（局の始め）: 自分 {pos['scores'][pos['seat']]}、"
+             + "、".join(f"{SEAT_JA[(s - pos['seat']) % 4]} {pos['scores'][s]}" for s in range(4) if s != pos["seat"]),
+             f"- 手牌: {hand_text(pos)}",
+             f"- ドラ: {'・'.join(name(d) for d in pos['dora'])}"]
+    if pos["melds"]:
+        lines.append(f"- 自分の副露: {'・'.join(name(t) for t in pos['meld_tiles'])}")
+    for s in range(4):
+        if s != pos["seat"] and pos["riichi"][s]:
+            riv = " ".join(("［" + name(t) + "］") if d else name(t) for t, d in pos["rivers"][s])
+            lines.append(f"- {SEAT_JA[(s - pos['seat']) % 4]}が立直（河、［ ］は宣言牌）: {riv}")
+    return "\n".join(lines)
+
+
+def m4(args):
+    """試験の組の出力から、迷う印の有る無し5局面ずつ（種0）を選び、確かめの用紙（Markdown）を作る（計画 5. の M4）。"""
+    outs = _read_jsonl(args.outputs)
+    poss = {f"{r['g']}:{r['ky']}:{r['seat']}:{r['dahai_n']}": r["position"] for r in _read_jsonl(args.positions)}
+    missing = [o["id"] for o in outs if o["id"] not in poss]
+    print(f"出力 {len(outs)} 件、局面 {len(poss)} 件。局面が見つからない出力 {len(missing)} 件")
+    if missing:
+        raise SystemExit("出力と局面の組が合いません。止めます（loops.md の決まり1）。")
+    rnd = random.Random(f"{args.seed}:m4")
+    chosen = []
+    for flag in (True, False):
+        pool = sorted((o for o in outs if bool(o["conf"]["hesitate"]) == flag), key=lambda o: o["id"])
+        rnd.shuffle(pool)
+        chosen += pool[:args.per_group]
+    rnd.shuffle(chosen)
+    # 記録: c4（説明できない）の内わけ。事実に違いが全く無いのか、2位に有利な事実だけがあるのか
+    c4 = Counter()
+    for o in outs:
+        if o["conf"]["unexplained"]:
+            c4["違いが無い" if not any(v for v in o["conf"]["favors"].values()) else "2位に有利な事実だけ"] += 1
+    md = ["# 打牌の相談 v0a の確かめ（M4、10局面・30分まで）", "",
+          "問を解くのではなく、AI の説明の文を読んで、2つだけ答えてください。",
+          "- 問1「理由の文（計算で分かる違い）は分かるか」: A 分かる／B ずれている／C 分からない",
+          "- 問2「自信の表示と、その理由は納得できるか」: A 納得できる／B ずれている／C 分からない",
+          "B のときは、どこがずれているかを一言書いてもらえると直しやすいです。", ""]
+    for i, o in enumerate(chosen, 1):
+        md += [f"## {i}", "", board_text(poss[o["id"]]), "", "```", o["text"], "```", "",
+               "- 問1: A / B / C", "- 問2: A / B / C", ""]
+    args.out.write_text("\n".join(md), encoding="utf-8")
+    key = [{"no": i, "id": o["id"], "hesitate": o["conf"]["hesitate"]} for i, o in enumerate(chosen, 1)]
+    (args.out.parent / (args.out.stem + "-key.json")).write_text(json.dumps(key, ensure_ascii=False, indent=1),
+                                                                  encoding="utf-8")
+    print(f"用紙を {args.out} に書きました（迷う印あり {sum(k['hesitate'] for k in key)}、なし "
+          f"{sum(not k['hesitate'] for k in key)}）")
+    print(f"記録: c4 の内わけ {dict(c4)}（全 {len(outs)} 件のうち）")
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -303,12 +369,18 @@ def main(argv=None):
     q.add_argument("--questions", type=Path, required=True)
     q.add_argument("--main", required=True)
     q.add_argument("--sub", required=True)
+    w = sub.add_parser("m4")
+    w.add_argument("--outputs", type=Path, required=True, help="試験の組の run の出力（test-out.jsonl.gz）")
+    w.add_argument("--positions", type=Path, required=True, help="試験の組の局面（test.jsonl.gz）")
+    w.add_argument("--per-group", type=int, default=5)
+    w.add_argument("--seed", type=int, default=0)
+    w.add_argument("--out", type=Path, required=True)
     args = ap.parse_args(argv)
     if args.cmd in ("run", "m0"):
         sys.path.insert(0, str(ROOT / "tools"))
     if args.cmd == "run" and not args.tune and not args.threshold_file:
         ap.error("試験の組は --threshold-file（直しの組で決めた線）が要ります")
-    {"pick": pick, "run": run, "m0": m0}[args.cmd](args)
+    {"pick": pick, "run": run, "m0": m0, "m4": m4}[args.cmd](args)
 
 
 if __name__ == "__main__":
