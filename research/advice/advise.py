@@ -248,7 +248,7 @@ def m0(args):
     for q in qs:
         by_file[q["file"]].append(q)
     res = Counter()
-    diffs = []
+    diffs, not_discard = [], []
     for path, group in sorted(by_file.items()):
         steps = all_steps(path)
         for q in group:
@@ -265,12 +265,15 @@ def m0(args):
                 ranked, other = discard_logits(obs, model)
                 if other is not None:
                     res[f"{name}:argmax_not_discard"] += 1
+                    not_discard.append({"id": q["id"], "model": name, "argmax": other, "type": q["type"]})
                     continue
                 same = int(act.tile) // 4 == ranked[0][0]
                 res[f"{name}:same" if same else f"{name}:diff"] += 1
                 if not same:
                     diffs.append(q["id"])
     print(json.dumps(dict(res), ensure_ascii=False, indent=1))
+    if not_discard:   # 線では別に数える（打牌の比べから外す）。どの問かを書き出して見られるようにする
+        print("argmax が打牌でない問: " + json.dumps(not_discard, ensure_ascii=False))
     if any(k.endswith(":diff") for k in res):
         raise SystemExit(f"M0: 相談の1位が autobench の argmax と違う問があります（{diffs[:10]}）。止めます。")
 
