@@ -5,6 +5,7 @@
   python3 bot.py --ranked             ランク戦を1試合打つ
   python3 bot.py --ranked --games 0   ランク戦を止めるまで打ち続ける
   python3 bot.py --no-model           pxr を使わず、前と同じツモ切りだけで打つ
+  python3 bot.py --model it_01000.pt  自前で学習したモデル（牌譜・自己対戦）で打つ（pxr は使わない）
 
 判断の流れ:
   - request_action に付いてくる observation を pxr-mahjong に渡し、手を選ばせる。
@@ -12,6 +13,8 @@
   - pxr がエラーを出した・時間内に答えない・候補に無い手を返した、のどれかなら、
     前のボットと同じツモ切り（鳴き・ロンは見送り）で返す。
     どの場合も返事は possible_actions の中からなので、反則（チョンボ）にはならない。
+  - --model を付けたときは、pxr の代わりに自前のモデル（model_agent.py）が手を選ぶ。
+    流れ（候補の中から返す・間に合わなければツモ切り）は同じ。
 
 トークンはコードに書かず、環境変数 RIICHILAB_TOKEN から読みます。
 学習済みの重みは pxr-mahjong（Shintaro Minami 氏）のもので、CC BY-NC 4.0 です（README 参照）。
@@ -102,7 +105,8 @@ class Brain:
     """pxr を1本のスレッドで動かし、時間内に答えなければツモ切りに切り替える。"""
 
     def __init__(self, agent, think_limit):
-        self.agent = agent              # pxr_agent.PxrAgent（--no-model なら None）
+        self.agent = agent              # pxr_agent.PxrAgent か model_agent.ModelAgent（--no-model なら None）
+        self.label = getattr(agent, "label", "pxr")   # ログに出す判断の名前
         self.think_limit = think_limit
         # pxr の呼び出しは必ずこのスレッドで、順番に行う
         self.pool = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="pxr")
@@ -110,7 +114,7 @@ class Brain:
         self._reset_stats()
 
     def _reset_stats(self):
-        self.stats = {"pxr": 0, "fallback": 0, "slowest": 0.0}
+        self.stats = {"pxr": 0, "fallback": 0, "slowest": 0.0, "no_obs": 0}
 
     def new_game(self):
         self._reset_stats()
@@ -120,8 +124,20 @@ class Brain:
     def end_game(self):
         if self.agent:
             self.pool.submit(self.agent.end_game)
-        log.info("この対局の判断: pxr %d 回、ツモ切りに切り替え %d 回、いちばん遅かった手 %.2f 秒",
-                 self.stats["pxr"], self.stats["fallback"], self.stats["slowest"])
+        log.info("この対局の判断: %s %d 回、ツモ切りに切り替え %d 回（うち observation なし %d 回）、"
+                 "いちばん遅かった手 %.2f 秒",
+                 self.label, self.stats["pxr"], self.stats["fallback"], self.stats["no_obs"],
+                 self.stats["slowest"])
+        total = self.stats["pxr"] + self.stats["fallback"]
+        # 止める線の目安: 候補の中から選ぶ作りなので、切り替えが 1% を超えるなら observation の読み違いを疑う
+        if self.agent and total and self.stats["fallback"] / total > 0.01:
+            log.warning("ツモ切りへの切り替えが %.1f%% あります（目安は 1%% 未満）。bot.log を確かめてください",
+                        100 * self.stats["fallback"] / total)
+
+    @property
+    def fatal(self):
+        """この実行ではもう判断を使えない理由（無ければ None）。"""
+        return getattr(self.agent, "fatal", None)
 
     def close(self):
         self.pool.shutdown(wait=False, cancel_futures=True)
@@ -138,6 +154,7 @@ class Brain:
             return self._fallback(msg, seat, last_draw)
         if not b64:
             log.warning("observation が無いのでツモ切りで返します")
+            self.stats["no_obs"] += 1
             return self._fallback(msg, seat, last_draw)
 
         if self.busy is not None and not self.busy.done():
@@ -156,12 +173,12 @@ class Brain:
         try:
             move = await asyncio.wait_for(asyncio.shield(fut), timeout=self.think_limit)
         except asyncio.TimeoutError:
-            log.warning("pxr が %.1f 秒以内に答えなかったので、ツモ切りで返します", self.think_limit)
+            log.warning("%s が %.1f 秒以内に答えなかったので、ツモ切りで返します", self.label, self.think_limit)
             return self._fallback(msg, seat, last_draw)
         except PxrResting:  # この対局では pxr を休ませている（理由は一度だけ記録済み）
             return self._fallback(msg, seat, last_draw)
         except Exception:
-            log.exception("pxr の判断でエラーが出たので、ツモ切りで返します")
+            log.exception("%s の判断でエラーが出たので、ツモ切りで返します", self.label)
             return self._fallback(msg, seat, last_draw)
 
         elapsed = time.monotonic() - started
@@ -170,13 +187,13 @@ class Brain:
         if possible:
             chosen = match_possible(move, possible)
             if chosen is None:
-                log.warning("pxr の手 %s が候補に無いので、ツモ切りで返します", move)
+                log.warning("%s の手 %s が候補に無いので、ツモ切りで返します", self.label, move)
                 return self._fallback(msg, seat, last_draw)
         else:
             # 候補が付いていないときは、pxr の手（observation 上の合法手）をそのまま返す
             chosen = move
         self.stats["pxr"] += 1
-        log.debug("pxr: %s（%.3f 秒）", chosen, elapsed)
+        log.debug("%s: %s（%.3f 秒）", self.label, chosen, elapsed)
         return finish_response(chosen, msg, seat)
 
     def _fallback(self, msg, seat, last_draw):
@@ -302,6 +319,9 @@ async def play(url, token, ranked, games, brain):
 
         played += 1
         log.info("ランク戦 %d 試合目が終わりました", played)
+        if brain.fatal:
+            log.error("判断を使えなくなったので、ここで止めます: %s", brain.fatal)
+            return False
         if games and played >= games:
             return True
         await asyncio.sleep(3)  # 少し待ってから次の試合の待ち行列に入る
@@ -324,6 +344,28 @@ def load_agent(args):
     return agent
 
 
+def load_model_agent(args):
+    """自前のモデルを読み込み、起動時の確かめ（形・読み戻し・1手の時間）をする。失敗したら None。"""
+    try:
+        from model_agent import ModelAgent
+        started = time.monotonic()
+        agent = ModelAgent(args.model, device=args.device, threads=args.threads)
+        check = agent.self_check()
+    except ImportError as e:
+        log.error("モデルを動かす道具が入っていません（%s）。docs/MODEL_BOT.md の手順で入れてください。", e)
+        return None
+    except Exception:
+        log.exception("自前のモデルを読み込めませんでした")
+        return None
+    log.info("自前のモデルを読み込みました（%.1f 秒）: %s", time.monotonic() - started, agent.describe())
+    log.info("起動時の確かめ: %d 手、1手の中央値 %.4f 秒、最遅 %.4f 秒",
+             check["decisions"], check["median_sec"] or 0.0, check["max_sec"] or 0.0)
+    if check["max_sec"] and check["max_sec"] > args.think_limit / 2:
+        log.warning("最遅の手が持ち時間の目安（%.1f 秒）の半分を超えています。--threads を見直してください",
+                    args.think_limit)
+    return agent
+
+
 def main():
     parser = argparse.ArgumentParser(description="shijun-oshijong-ai（pxr-mahjong で打つ RiichiLab 用ボット）")
     parser.add_argument("--ranked", action="store_true",
@@ -337,6 +379,8 @@ def main():
                         help="pxr を動かす場所: cpu（初期値）、cuda（NVIDIA の GPU）、mps（Mac）")
     parser.add_argument("--threads", type=int, default=None,
                         help="CPU で使うスレッド数（初期値は pxr が自動で決める）")
+    parser.add_argument("--model", default=None,
+                        help="自前で学習したモデルの .pt（training.model の形式）。付けると pxr の代わりにこれで打つ")
     parser.add_argument("--weights", default=None,
                         help="使う重みの名前か .pt ファイルの場所（初期値は pxr の公開版）")
     parser.add_argument("--think-limit", type=float, default=DEFAULT_THINK_LIMIT,
@@ -356,8 +400,17 @@ def main():
         print("環境変数 RIICHILAB_TOKEN にボットのトークンを設定してください。", file=sys.stderr)
         sys.exit(1)
 
+    if args.model and (args.no_model or args.weights):
+        print("--model は --no-model・--weights と一緒には使えません。", file=sys.stderr)
+        sys.exit(2)
+
     agent = None
-    if not args.no_model:
+    if args.model:
+        agent = load_model_agent(args)
+        if agent is None:
+            print("自前のモデルを使えないので止めます。bot.log を確かめてください。", file=sys.stderr)
+            sys.exit(1)
+    elif not args.no_model:
         agent = load_agent(args)
         if agent is None:
             print("pxr-mahjong を使えないので止めます。ツモ切りだけで打つときは --no-model を付けてください。",
