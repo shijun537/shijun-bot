@@ -1,0 +1,309 @@
+"""打牌の相談 v0a（深読み無し）。計画: 共有フォルダの holojan/advice-feature-plan-20261225.md。
+
+  局面を選ぶ（PC でもクラウドでも。riichienv も torch も要らない）:
+    python research/advice/advise.py pick --games-dir data/riichilab/games4p --since 2026-12-21 \\
+        --exclude runs/chiitoitsu/sample.jsonl.gz --exclude runs/chiitoitsu/autobench-v1.jsonl.gz \\
+        --out-dir runs/advice
+      → runs/advice/tune.jsonl.gz（直しの組 100）と test.jsonl.gz（試験の組 300）。半荘ごとに分ける。
+
+  相談の文を作る（PC。riichienv と torch。学習も重みの変更もしない）:
+    python research/advice/advise.py run --positions runs/advice/tune.jsonl.gz --tune \\
+        --main it_01000=runs/hj-sp-R1-s0/checkpoints/it_01000.pt --sub e8-imit=runs/hj-imit-n1221/best.pt \\
+        --out runs/advice/tune-out.jsonl.gz
+      （--tune で c1 の線＝直しの組の差の下から3割を runs/advice/threshold.json に書く）
+    python research/advice/advise.py run --positions runs/advice/test.jsonl.gz --threshold-file runs/advice/threshold.json \\
+        --main ... --sub ... --out runs/advice/test-out.jsonl.gz
+
+  M0（前後の比べ）: ベンチマーク A v1 の打牌の問（D3・D3c）で、相談の1位が autobench の argmax と同じか
+    python research/advice/advise.py m0 --questions runs/chiitoitsu/autobench-v1.jsonl.gz --main it_01000=... --sub e8-imit=...
+"""
+
+from __future__ import annotations
+
+import argparse
+import gzip
+import json
+import math
+import random
+import sys
+from collections import Counter, defaultdict
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+
+from research.advice.confidence import assess, threshold_from  # noqa: E402
+from research.advice.explain import DISCLAIMER, TEXT_LIMIT, check_text, render  # noqa: E402
+from research.advice.facts import facts_for  # noqa: E402
+from research.advice.position import NeedInfo, positions_in_game, shape_report, validate  # noqa: E402
+from research.chiitoitsu.replay import game_id, read_events  # noqa: E402
+
+N_TUNE, N_TEST = 100, 300
+RIICHI_SHARE = 0.3       # 立直がかかっている局面を3割以上入れる（危険度の文を確かめるため）
+TUNE_GAME_SHARE = 0.25   # 半荘の 1/4 を直しの組に
+
+
+def _read_jsonl(path):
+    with gzip.open(path, "rt", encoding="utf-8") as f:
+        return [json.loads(line) for line in f]
+
+
+def _write_jsonl(path, rows):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with gzip.open(path, "wt", encoding="utf-8") as f:
+        for r in rows:
+            f.write(json.dumps(r, ensure_ascii=False) + "\n")
+
+
+def under_riichi(pos):
+    return any(pos["riichi"][s] for s in range(4) if s != pos["seat"])
+
+
+def choose(rows, n, seed, label):
+    """立直がかかっている局面を3割以上、1半荘から1局面まで、決まった乱数で選ぶ。"""
+    rnd = random.Random(f"{seed}:{label}")
+    by_game = defaultdict(list)
+    for r in rows:
+        by_game[r["g"]].append(r)
+    games = sorted(by_game)
+    rnd.shuffle(games)
+    need_r = math.ceil(n * RIICHI_SHARE)
+    picked, used = [], set()
+    for want_riichi, quota in ((True, need_r), (None, n)):
+        for g in games:
+            if len(picked) >= quota or g in used:
+                continue
+            pool = [r for r in by_game[g] if want_riichi is None or under_riichi(r["position"]) == want_riichi]
+            if pool:
+                picked.append(rnd.choice(sorted(pool, key=lambda r: (r["ky"], r["seat"], r["dahai_n"]))))
+                used.add(g)
+    return picked
+
+
+def pick(args):
+    files = sorted(p for p in args.games_dir.glob("*/*.json.gz") if args.since <= p.parent.name <= args.until)
+    exclude = set()
+    for ex in args.exclude or []:
+        exclude |= {r["g"] for r in _read_jsonl(ex)}
+    rows = []
+    for p in files:
+        try:
+            ev = read_events(p)
+        except Exception as e:  # 読めない半荘は数えて飛ばす
+            print(f"読めない半荘: {p}（{e}）")
+            continue
+        gid = game_id(ev, p)
+        if gid in exclude:
+            continue
+        for r in positions_in_game(ev, p, gid):
+            if sum(1 for c in r["position"]["hand"] if c) >= 2 and r["position"]["scores"]:
+                rows.append(r)
+    games = sorted({r["g"] for r in rows})
+    random.Random(f"{args.seed}:split").shuffle(games)
+    tune_g = set(games[:int(len(games) * TUNE_GAME_SHARE)])
+    tune = choose([r for r in rows if r["g"] in tune_g], N_TUNE, args.seed, "tune")
+    test = choose([r for r in rows if r["g"] not in tune_g], N_TEST, args.seed, "test")
+    assert not ({r["g"] for r in tune} & {r["g"] for r in test})
+    _write_jsonl(args.out_dir / "tune.jsonl.gz", tune)
+    _write_jsonl(args.out_dir / "test.jsonl.gz", test)
+    for name, rs in (("直しの組", tune), ("試験の組", test)):
+        nr = sum(under_riichi(r["position"]) for r in rs)
+        print(f"{name}: {len(rs)} 局面（立直がかかっている {nr}）、半荘 {len({r['g'] for r in rs})}")
+    print(f"半荘 {len(files)}（除いた半荘 {len(exclude)} を含む）、候補の局面 {len(rows)}")
+
+
+# ---- PC（riichienv と torch）
+
+def load_models(specs):
+    from training.model import load
+    out = []
+    for spec in specs:
+        name, _, path = spec.partition("=")
+        out.append((name, load(path, "cpu")[0]))
+    return out
+
+
+def discard_logits(obs, model):
+    """(合法の打牌の [(牌の種類, ロジット)] 大きい順, argmax が打牌でなければその手の名前)。"""
+    import torch
+    from riichienv import ActionType
+    from training.model import features
+    x, m = features(obs)
+    with torch.no_grad():
+        logits = model(torch.from_numpy(x.copy())[None], torch.from_numpy(m)[None])[0].float()
+    best = {}
+    for i in [int(i) for i in m.nonzero()[0]]:
+        a = obs.find_action(i)
+        if a is not None and a.action_type == ActionType.DISCARD:
+            t = int(a.tile) // 4
+            best[t] = max(best.get(t, -math.inf), float(logits[i]))
+    top = obs.find_action(int(logits.argmax()))
+    other = None
+    if top is not None and top.action_type != ActionType.DISCARD:
+        s = str(top.action_type).upper()
+        other = "立直" if "RIICHI" in s else "和了" if ("TSUMO" in s or "RON" in s) else "槓" if "KAN" in s else s
+    return sorted(best.items(), key=lambda kv: -kv[1]), other
+
+
+def softmax_of(ranked):
+    mx = ranked[0][1]
+    ex = {t: math.exp(v - mx) for t, v in ranked}
+    z = sum(ex.values())
+    return {t: v / z for t, v in ex.items()}
+
+
+def find_obs(steps, row):
+    from research.chiitoitsu.pc_common import find_obs as _find
+    rec = {"ky": row["ky"], "seat": row["seat"], "dahai_n": row["dahai_n"], "hand": row["position"]["hand"],
+           "act": row["observed"]}
+    return _find(steps, rec)
+
+
+def advise_one(row, obs, models, threshold):
+    pos = validate(row["position"])
+    facts = facts_for(pos)
+    (main_name, main), (_, sub) = models
+    main_ranked, other = discard_logits(obs, main)
+    sub_ranked, _ = discard_logits(obs, sub)
+    if set(t for t, _ in main_ranked) - set(facts):
+        raise RuntimeError("合法の打牌が事実の表に無い（局面の表と riichienv の手牌が違う）")
+    probs = softmax_of(main_ranked)
+    conf = assess(pos, facts, main_ranked, sub_ranked, threshold)
+    text, meta = render(pos, facts, main_ranked, probs, conf, main_name, other)
+    bad = check_text(text, pos, facts, meta["candidates"])
+    return {"id": f"{row['g']}:{row['ky']}:{row['seat']}:{row['dahai_n']}", "g": row["g"],
+            "observed": row["observed"], "main_top": main_ranked[0][0], "sub_top": sub_ranked[0][0] if sub_ranked else None,
+            "main_ranked": main_ranked[:5], "overall_non_discard": other, "conf": conf, "candidates": meta["candidates"],
+            "body_chars": meta["body_chars"], "check_errors": bad, "disclaimer_ok": all(d in text for d in DISCLAIMER),
+            "under_riichi": under_riichi(pos), "facts": {str(t): f for t, f in facts.items() if t in meta["candidates"]},
+            "text": text}
+
+
+def run(args):
+    from research.chiitoitsu.pc_common import discard_steps
+    rows = _read_jsonl(args.positions)
+    shape_report(rows)
+    models = load_models([args.main, args.sub])
+    threshold = None
+    if args.threshold_file:
+        threshold = json.loads(args.threshold_file.read_text(encoding="utf-8"))["threshold"]
+    by_file = defaultdict(list)
+    for r in rows:
+        by_file[r["file"]].append(r)
+    out, missing, errors = [], 0, []
+    for path, group in sorted(by_file.items()):
+        steps = discard_steps(path)
+        for r in group:
+            obs = find_obs(steps, r)
+            if obs is None:
+                missing += 1
+                continue
+            try:
+                out.append(advise_one(r, obs[0], models, threshold))
+            except (NeedInfo, RuntimeError) as e:
+                errors.append(f"{r['g']}:{r['ky']}:{r['seat']}:{r['dahai_n']} {e}")
+    if args.tune:
+        th = threshold_from([o["conf"]["margin"] for o in out], args.quantile)
+        args.threshold_file = args.threshold_file or args.out.parent / "threshold.json"
+        args.threshold_file.write_text(json.dumps({"threshold": th, "quantile": args.quantile, "n": len(out),
+                                                   "from": str(args.positions)}, indent=1), encoding="utf-8")
+        for o in out:      # 直しの組にも同じ線で印を付け直す（記録用）
+            o["conf"]["threshold"] = th
+            o["conf"]["hesitate"] = o["conf"]["margin"] is not None and o["conf"]["margin"] < th
+        print(f"c1 の線（直しの組の下から {args.quantile:.0%}）: {th:.4f} を {args.threshold_file} に書きました")
+    _write_jsonl(args.out, out)
+    n = len(out)
+    cnt = Counter()
+    for o in out:
+        cnt["m1_bad"] += bool(o["check_errors"])
+        cnt["m3_within"] += o["body_chars"] <= TEXT_LIMIT
+        cnt["disclaimer_missing"] += not o["disclaimer_ok"]
+        cnt["hesitate"] += bool(o["conf"]["hesitate"])
+        cnt["split"] += o["conf"]["split"]
+        cnt["unexplained"] += o["conf"]["unexplained"]
+        cnt["top_eq_observed"] += o["main_top"] == o["observed"]
+        cnt["non_discard_top"] += o["overall_non_discard"] is not None
+    summary = {"positions": len(rows), "advised": n, "unmatched": missing, "errors": len(errors),
+               "M1_text_fact_mismatch": cnt["m1_bad"], "M3_within_200_chars": cnt["m3_within"],
+               "disclaimer_missing": cnt["disclaimer_missing"], "hesitate_mark": cnt["hesitate"],
+               "c2_split": cnt["split"], "c4_unexplained": cnt["unexplained"],
+               "record_top_equals_observed": cnt["top_eq_observed"], "record_argmax_not_discard": cnt["non_discard_top"],
+               "error_examples": errors[:20]}
+    print(json.dumps(summary, ensure_ascii=False, indent=1))
+    (args.out.parent / (args.out.name.split(".")[0] + "-summary.json")).write_text(
+        json.dumps(summary, ensure_ascii=False, indent=1), encoding="utf-8")
+    if cnt["m1_bad"] or cnt["disclaimer_missing"]:
+        raise SystemExit("M1 か断り書きの線を外れました（0件のはず）。道具の誤りなので止めます。")
+
+
+def m0(args):
+    """ベンチマーク A v1 の D3・D3c の問で、相談の1位（合法の打牌だけの最大）が autobench と同じ argmax か。"""
+    import torch
+    from research.chiitoitsu.autobench import all_steps, find_step
+    from training.model import features
+    qs = [q for q in _read_jsonl(args.questions) if q["type"] in ("D3", "D3c")]
+    print(f"M0 の問: {len(qs)}（D3・D3c だけ）。型ごと: {dict(Counter(q['type'] for q in qs))}")
+    models = load_models([args.main, args.sub])
+    by_file = defaultdict(list)
+    for q in qs:
+        by_file[q["file"]].append(q)
+    res = Counter()
+    diffs = []
+    for path, group in sorted(by_file.items()):
+        steps = all_steps(path)
+        for q in group:
+            hit = find_step(steps, q)
+            if hit is None or hit == "not_legal":
+                res["unmatched"] += 1
+                continue
+            obs = hit[0]
+            x, m = features(obs)
+            for name, model in models:
+                with torch.no_grad():
+                    logits = model(torch.from_numpy(x.copy())[None], torch.from_numpy(m)[None])[0]
+                act = obs.find_action(int(logits.argmax()))
+                ranked, other = discard_logits(obs, model)
+                if other is not None:
+                    res[f"{name}:argmax_not_discard"] += 1
+                    continue
+                same = int(act.tile) // 4 == ranked[0][0]
+                res[f"{name}:same" if same else f"{name}:diff"] += 1
+                if not same:
+                    diffs.append(q["id"])
+    print(json.dumps(dict(res), ensure_ascii=False, indent=1))
+    if any(k.endswith(":diff") for k in res):
+        raise SystemExit(f"M0: 相談の1位が autobench の argmax と違う問があります（{diffs[:10]}）。止めます。")
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("pick")
+    p.add_argument("--games-dir", type=Path, required=True)
+    p.add_argument("--since", default="2026-12-21")
+    p.add_argument("--until", default="9999-99-99")
+    p.add_argument("--exclude", type=Path, action="append", help="同じ半荘を使わない記録（sample・autobench の問）")
+    p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--out-dir", type=Path, required=True)
+    r = sub.add_parser("run")
+    r.add_argument("--positions", type=Path, required=True)
+    r.add_argument("--main", required=True, help="名前=チェックポイント（主のモデル。決定: it_01000）")
+    r.add_argument("--sub", required=True, help="名前=チェックポイント（割れの確かめ。e8-imit）")
+    r.add_argument("--tune", action="store_true", help="c1 の線を決めて書く（直しの組だけで使う）")
+    r.add_argument("--quantile", type=float, default=0.3)
+    r.add_argument("--threshold-file", type=Path)
+    r.add_argument("--out", type=Path, required=True)
+    q = sub.add_parser("m0")
+    q.add_argument("--questions", type=Path, required=True)
+    q.add_argument("--main", required=True)
+    q.add_argument("--sub", required=True)
+    args = ap.parse_args(argv)
+    if args.cmd in ("run", "m0"):
+        sys.path.insert(0, str(ROOT / "tools"))
+    if args.cmd == "run" and not args.tune and not args.threshold_file:
+        ap.error("試験の組は --threshold-file（直しの組で決めた線）が要ります")
+    {"pick": pick, "run": run, "m0": m0}[args.cmd](args)
+
+
+if __name__ == "__main__":
+    main()
