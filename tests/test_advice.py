@@ -188,11 +188,51 @@ def test_render_under_riichi():
     main = [(31, 3.0), (parse_tiles("3p")[0], 2.9)] + [(t, 0.0) for t in facts if t not in (31, parse_tiles("3p")[0])]
     conf = assess(p, facts, main, main, threshold=0.5)
     text, meta = render(p, facts, main, advise.softmax_of(main), conf, "it_01000", "立直")
-    assert "対面の立直に現物" in text and "対面の立直に字牌1枚以下見え" in text
+    assert "対面の立直に現物" in text and "対面の立直に字牌（ほかに0枚見え）" in text
     assert "3筒 は対面の立直に現物" in text                       # 2位に有利な安全の事実も書く
     assert "AI も迷う局面です" in text and "立直を選びます" in text
     assert check_text(text, p, facts, meta["candidates"]) == []
     print("立直がかかった局面の文: OK")
+
+
+def riichi_game(rnd, south=False):
+    """作り物の対局に、席2の立直（6回目の打牌で宣言）を差し込む。south なら南4局で点数をばらす。"""
+    ev = random_game(rnd, n_kyoku=1)
+    out, n = [], 0
+    for e in ev:
+        if e.get("type") == "start_kyoku" and south:
+            e = {**e, "bakaze": "S", "kyoku": 4, "scores": [31000, 22300, 25000, 21700], "honba": 1, "kyotaku": 1}
+        if e.get("type") == "dahai" and e["actor"] == 2:
+            n += 1
+            if n == 6:
+                out += [{"type": "reach", "actor": 2}, e, {"type": "reach_accepted", "actor": 2}]
+                continue
+        out.append(e)
+    return out
+
+
+def test_dry_run_like_pc():
+    """PC の run と同じ形の局面（立直がかかる・字牌を切る・南4局の点数）の全部で M1 が0件（12/25 の外れの再発を防ぐ）。
+
+    12/25 の直しの組で、字牌の分類名「字牌1枚以下見え」の数字が事実の表に無く、M1 を7件外れた。
+    手で作った1局面のテストは、たまたま同じ数字が受け入れの種類にあって通っていた。
+    """
+    rnd = random.Random(11)
+    n = honors = south = 0
+    for i in range(16):
+        for r in positions_in_game(riichi_game(rnd, south=i % 2 == 1), "x", "g"):
+            pos = validate(r["position"])
+            facts = facts_for(pos)
+            main, sub = fake_ranked(facts, rnd), fake_ranked(facts, rnd)
+            conf = assess(pos, facts, main, sub, 0.5)
+            text, meta = render(pos, facts, main, advise.softmax_of(main), conf, "it_01000", None)
+            errs = check_text(text, pos, facts, meta["candidates"])
+            assert not errs, (errs, text)
+            n += 1
+            honors += "字牌（ほかに" in text
+            south += "点数:" in text
+    assert n > 500 and honors > 30 and south > 100, (n, honors, south)
+    print(f"PC と同じ形の乾いた走り（{n} 局面、字牌の危険度の文 {honors}、点数の行 {south}）: M1 0件 OK")
 
 
 def test_candidates_keep_user():
@@ -236,6 +276,7 @@ if __name__ == "__main__":
     test_favors_and_unexplained()
     test_render_and_check_on_games()
     test_render_under_riichi()
+    test_dry_run_like_pc()
     test_candidates_keep_user()
     test_pick_splits_by_game()
     print("すべて OK")

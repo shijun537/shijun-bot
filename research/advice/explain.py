@@ -126,6 +126,8 @@ def check_text(text, pos, facts, cands):
     for t in cands:
         f = facts[t]
         allowed |= {str(f["uk_kinds"]), str(f["uk_total"]), str(f["dora_kept"])}
+        if f.get("honor_seen") is not None and f["danger"]:
+            allowed.add(str(f["honor_seen"]))
     shown = facts[cands[0]]
     for t in cands[1:]:
         allowed.add(str(abs(shown["uk_total"] - facts[t]["uk_total"])))

@@ -228,7 +228,10 @@ def run(args):
                "disclaimer_missing": cnt["disclaimer_missing"], "hesitate_mark": cnt["hesitate"],
                "c2_split": cnt["split"], "c4_unexplained": cnt["unexplained"],
                "record_top_equals_observed": cnt["top_eq_observed"], "record_argmax_not_discard": cnt["non_discard_top"],
-               "error_examples": errors[:20]}
+               "error_examples": errors[:20],
+               # M1 を外れたとき、PC で中身が見えるように食い違いと文を書き出す（12/25 の外れのあとに足した）
+               "M1_examples": [{"id": o["id"], "errors": o["check_errors"], "text": o["text"]}
+                               for o in out if o["check_errors"]][:10]}
     print(json.dumps(summary, ensure_ascii=False, indent=1))
     (args.out.parent / (args.out.name.split(".")[0] + "-summary.json")).write_text(
         json.dumps(summary, ensure_ascii=False, indent=1), encoding="utf-8")

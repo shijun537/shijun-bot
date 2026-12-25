@@ -16,7 +16,8 @@ from tileeff import Analyzer  # noqa: E402
 from tileeff.tiles import tile_name_ja  # noqa: E402
 
 SIMPLES = {t for t in range(27) if t % 9 not in (0, 8)}
-SHANTEN_JA = {-1: "和了形", 0: "聴牌", 1: "一向聴", 2: "二向聴", 3: "三向聴", 4: "四向聴", 5: "五向聴", 6: "六向聴"}
+SHANTEN_JA = {-1: "和了形", 0: "聴牌", 1: "一向聴", 2: "二向聴", 3: "三向聴", 4: "四向聴", 5: "五向聴", 6: "六向聴",
+              7: "七向聴", 8: "八向聴"}   # 文の型に数字を書かないため、漢数字で全部持つ
 SAFETY_RANK = {"現物": 0, "筋": 1, "字牌2枚以上見え": 1, "片筋": 2, "字牌1枚以下見え": 2, "無筋": 3}
 SEAT_JA = {1: "下家", 2: "対面", 3: "上家"}
 WIN_PROB_MAX_SHANTEN = 1   # k枚以内の和了確率は、打った後が一向聴以内のときだけ出す（重いので）
@@ -31,10 +32,16 @@ def yakuhai(pos):
     return {31, 32, 33, pos["bakaze"], seat_wind}
 
 
+def honor_seen(pos, tile):
+    """字牌を切るとき、切る牌のほかに見えている枚数（河・副露・ドラ表示牌と自分の手）。数牌は None。"""
+    if tile < 27:
+        return None
+    return pos["visible"][tile] + pos["hand"][tile] - 1
+
+
 def danger(pos, tile):
     """立直者ごとの分類 {席: 分類}。立直が無ければ {}。筋は立直者自身の河で見る（フリテンの決まりによるため）。"""
     out = {}
-    hand = pos["hand"]
     for r in range(4):
         if r == pos["seat"] or not pos["riichi"][r]:
             continue
@@ -42,7 +49,7 @@ def danger(pos, tile):
             out[r] = "現物"
             continue
         if tile >= 27:
-            seen = pos["visible"][tile] + hand[tile] - 1     # 切る牌そのものは数えない
+            seen = honor_seen(pos, tile)                    # 切る牌そのものは数えない
             out[r] = "字牌2枚以上見え" if seen >= 2 else "字牌1枚以下見え"
             continue
         own = {t for t, _ in pos["rivers"][r]}
@@ -102,7 +109,8 @@ def facts_for(pos):
             yaku.append("立直できる")
         hand[d] += 1
         out[d] = {"tile": d, "shanten": s, "forms": forms, "uk_kinds": uk.kinds, "uk_total": uk.total,
-                  "dora_kept": dora_kept, "yaku": yaku, "danger": danger(pos, d)}
+                  "dora_kept": dora_kept, "yaku": yaku, "danger": danger(pos, d),
+                  "honor_seen": honor_seen(pos, d)}
         if s <= WIN_PROB_MAX_SHANTEN:
             win[d] = None
     if win:
@@ -132,7 +140,8 @@ def danger_text(pos, f):
     parts = []
     for r, c in sorted(f["danger"].items()):
         rel = SEAT_JA[(r - pos["seat"]) % 4]
-        label = c if not c.startswith("字牌") else ("字牌" + c[2:])
+        # 字牌の分類名には数字が入るので、文には事実の表の枚数（honor_seen）で書く（12/25 の M1 の外れの直し）
+        label = c if not c.startswith("字牌") else f"字牌（ほかに{f['honor_seen']}枚見え）"
         parts.append(f"{rel}の立直に{label}")
     return "、".join(parts)
 
